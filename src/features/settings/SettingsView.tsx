@@ -21,7 +21,7 @@ import { content, fade, springs } from "../../design/motion";
 import { alarmSounds, playAlarm, stopAlarm, type AlarmDuration } from "../../lib/sound";
 import { nav } from "../../notch/nav";
 import { tabs } from "../../notch/tabs";
-import { autostart, display, secrets, unlockFps, type ChangelogEntry, type MonitorInfo, type SecretName, type UsageId } from "../../platform/services";
+import { autostart, display, secrets, unlockFps, type MonitorInfo, type SecretName, type UsageId } from "../../platform/services";
 import { settings, updateAsk, updateSettings, type AskProvider } from "../../settings/store";
 import { BrandLogo, brandName } from "../../ui/brands";
 import { Button, Group, Row, Segmented, Select, Slider, Switch, TextField } from "../../ui/controls";
@@ -32,10 +32,10 @@ import { PlaceSearch } from "../weather/WeatherView";
 import { VaultSettings } from "../vault/VaultSettings";
 import { detectPlace } from "../weather/store";
 import { focusMode, setFocusMode } from "../../notch/focus";
-import { checkForUpdate, installUpdate, update } from "../../lib/update";
-import { between, changelog, itemText, markSeen, useUnseen } from "../../lib/changelog";
+
+
 import { privacy, togglePresentation, usePresenting } from "../privacy/store";
-import { locale, t, tBackend } from "../../i18n";
+import { t, tBackend } from "../../i18n";
 
 type PageId = "general" | "display" | "tools" | "timer" | "ai" | "accounts";
 
@@ -125,7 +125,7 @@ export function SettingsView() {
               <>
                 <General />
                 <Weather />
-                <Updates />
+
               </>
             )}
             {page === "display" && (
@@ -158,113 +158,6 @@ export function SettingsView() {
           </motion.div>
         </AnimatePresence>
       </div>
-    </div>
-  );
-}
-
-/** Version, update check and install on click. Nothing downloads unasked. */
-function Updates() {
-  const auto = settings.use().updates.auto;
-  const u = update.use();
-  const unseen = useUnseen();
-  // Remember what was new when the section opened, so the labels stay while reading.
-  const [fresh] = useState(() => new Set(unseen.map((e) => e.version)));
-  const [showLog, setShowLog] = useState(false);
-  const busy = u.phase === "checking" || u.phase === "downloading";
-  const status = {
-    idle: undefined,
-    checking: t("Suche …"),
-    current: t("Du hast die neueste Version"),
-    available: t("Neue Version gefunden"),
-    downloading: t("Wird geladen … {n} %", { n: Math.round(u.progress * 100) }),
-    error: t("Prüfung fehlgeschlagen – später erneut versuchen"),
-  }[u.phase];
-  const upcoming = u.notes && u.version && u.current ? between(u.notes, u.current, u.version) : [];
-
-  return (
-    <Group title={t("Updates")} id="settings-updates">
-      <Row label={t("Version {v}", { v: u.current ?? "–" })} hint={status}>
-        <Button disabled={busy} onClick={() => void checkForUpdate()}>
-          {t("Jetzt suchen")}
-        </Button>
-      </Row>
-      <AnimatePresence initial={false}>
-        {(u.phase === "available" || u.phase === "downloading") && u.version && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={fade} className="overflow-hidden">
-            <Row label={t("Version {v} verfügbar", { v: u.version })} hint={t("Lädt, installiert und startet neu")}>
-              {u.phase === "downloading" ? (
-                <div className="h-1.5 w-28 overflow-hidden rounded-full bg-fill-2">
-                  <div className="h-full origin-left rounded-full bg-label transition-transform duration-150 ease-linear" style={{ transform: `scaleX(${u.progress})` }} />
-                </div>
-              ) : (
-                <Button primary onClick={() => void installUpdate()}>
-                  {t("Jetzt aktualisieren")}
-                </Button>
-              )}
-            </Row>
-            {upcoming.length > 0 && <ChangelogList entries={upcoming} />}
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <Row
-        label={
-          <span className="flex items-center gap-1.5">
-            {t("Neuerungen")}
-            {unseen.length > 0 && !showLog && <span className="size-[7px] rounded-full bg-link" />}
-          </span>
-        }
-        hint={unseen.length > 0 ? t(unseen.length === 1 ? "Neu in Version {v}" : "{n} Versionen seit deinem letzten Update", { v: unseen[0].version, n: unseen.length }) : undefined}
-      >
-        <Button
-          onClick={() => {
-            if (!showLog) markSeen();
-            setShowLog((v) => !v);
-          }}
-        >
-          {showLog ? t("Ausblenden") : t("Anzeigen")}
-        </Button>
-      </Row>
-      <AnimatePresence initial={false}>
-        {showLog && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={fade} className="overflow-hidden">
-            <ChangelogList entries={between(changelog, null, u.current ?? changelog[0].version)} fresh={fresh} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <Row label={t("Automatisch suchen")} hint={t("Einmal täglich, anonym bei GitHub – ohne deine Daten")}>
-        <Switch label={t("Automatisch suchen")} checked={auto} onChange={(on) => updateSettings({ updates: { auto: on } })} />
-      </Row>
-    </Group>
-  );
-}
-
-/** Versions with their short notes; `fresh` marks the ones new since your last update. */
-function ChangelogList({ entries, fresh }: { entries: ChangelogEntry[]; fresh?: Set<string> }) {
-  const date = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", year: "numeric" });
-  return (
-    <div className="flex flex-col gap-3 px-3 pt-1.5 pb-3">
-      {entries.map((e, i) => (
-        <motion.div
-          key={e.version}
-          initial={{ opacity: 0, transform: "translateY(4px)" }}
-          animate={{ opacity: 1, transform: "translateY(0px)" }}
-          transition={{ ...content.enter, delay: 0.04 * Math.min(i, 6) }}
-        >
-          <div className="flex items-baseline gap-1.5 text-caption">
-            <span className="tabular font-semibold text-label">{e.version}</span>
-            {fresh?.has(e.version) && <span className="font-medium text-link">{t("Neu")}</span>}
-            <span className="ml-auto text-label-3">{date.format(new Date(`${e.date}T12:00:00`))}</span>
-          </div>
-          <ul className="mt-1 flex flex-col gap-0.5">
-            {e.items.map((item, j) => (
-              <li key={j} className={`flex gap-2 text-footnote ${item.highlight ? "font-semibold text-label" : "text-label-2"}`}>
-                <span aria-hidden className={`mt-[7px] size-[3px] shrink-0 rounded-full ${item.highlight ? "bg-label" : "bg-label-3"}`} />
-                <span>{itemText(item)}</span>
-              </li>
-            ))}
-          </ul>
-        </motion.div>
-      ))}
     </div>
   );
 }
@@ -719,7 +612,7 @@ function FpsUnlockRow() {
     ok: t("Freigeschaltet – die FPS laufen"),
     relogin: t("Fertig – einmal ab- und wieder anmelden, dann laufen die FPS"),
     cancelled: t("Abgebrochen"),
-    failed: t("Hat nicht geklappt – L4-Notchbar einmal als Administrator starten"),
+    failed: t("Hat nicht geklappt – Akari Notch einmal als Administrator starten"),
   }[state];
   return (
     <Row label={t("FPS freischalten")} hint={hint}>

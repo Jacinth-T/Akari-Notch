@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "L4-Notchbar",
-  "version": "1.6.0",
-  "identifier": "app.notch.windows",
+  "productName": "Akari Notch",
+  "version": "0.1.0",
+  "identifier": "com.akito.akarinotch",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "windows": [
       {
         "label": "notch",
-        "title": "L4-Notchbar",
+        "title": "Akari Notch",
         "width": 760,
         "height": 560,
         "x": 0,
