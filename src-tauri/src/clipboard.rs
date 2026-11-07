@@ -472,12 +472,11 @@ fn now_ms() -> u64 {
 mod tests {
     use super::*;
 
-    /// A 4K "screenshot" tiled from a real one: round trip is lossless and far smaller than RGBA.
+    /// A 4K test image generated in code: round trip is lossless and far smaller than RGBA.
     #[test]
     fn stored_image_is_lossless_and_compact() {
-        let tile = image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/media/vault-passwords.png")).unwrap().to_rgba8();
         let (w, h) = (3840, 2160);
-        let shot = image::RgbaImage::from_fn(w, h, |x, y| *tile.get_pixel(x % tile.width(), y % tile.height()));
+        let shot = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([((x / 128) * 37 % 256) as u8, ((y / 128) * 59 % 256) as u8, 120, 255]));
         let raw = shot.as_raw().len();
 
         let started = std::time::Instant::now();

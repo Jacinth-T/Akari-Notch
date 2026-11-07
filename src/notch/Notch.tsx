@@ -14,7 +14,6 @@ import { sizeOverride } from "./size";
 import { NotchShape } from "./NotchShape";
 import { drop } from "../platform/drop";
 import { settings } from "../settings/store";
-import { useUnseen } from "../lib/changelog";
 import { nav, navigate } from "./nav";
 import { update } from "../lib/update";
 import { findTab, settingsTab, tabs, type NotchTab } from "./tabs";
@@ -268,9 +267,7 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
   if (activeId !== settingsTab.id) lastTool.current = activeId;
   const inSettings = activeId === settingsTab.id;
   const updateReady = update.use().phase === "available";
-  // Dot on the gear = update ready or unseen changes → jump straight to that section.
-  const unseen = useUnseen().length > 0;
-  const badge = updateReady || unseen;
+  const badge = updateReady;
 
   return (
     <div className="flex shrink-0 items-start justify-center gap-0.5 px-4 pt-1" style={{ height: DOCK_HEIGHT }}>

@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isNative } from "./native";
-import bundledChangelog from "../changelog.json";
 import { showcase, showcaseCall, showcaseCash, showcaseDayChange, showcaseFileSizes, showcasePositions, showcaseRealized } from "../dev/showcase-data";
 
 /*
@@ -312,14 +311,6 @@ export interface UpdateHandle {
   install: (onProgress: (fraction: number) => void) => Promise<void>;
 }
 
-/** What changed in a version (`src/changelog.json`, newest first). */
-export interface ChangelogEntry {
-  version: string;
-  date: string;
-  /** `highlight`: shown in bold and bright (e.g. an announcement). Older versions ignore it. */
-  items: { de: string; en: string; highlight?: boolean }[];
-}
-
 /** In the browser, `?update` in the URL fakes an update for testing. */
 const mockUpdate: UpdateHandle = {
   version: "1.3.0",
@@ -333,8 +324,7 @@ const mockUpdate: UpdateHandle = {
 
 export const updater = {
   current: async (): Promise<string> => {
-    // Browser: newest bundled version; `?version=1.1.0` fakes an older one (changelog test).
-    if (!isNative) return new URLSearchParams(location.search).get("version") ?? bundledChangelog[0].version;
+    if (!isNative) return new URLSearchParams(location.search).get("version") ?? "0.1.0";
     const { getVersion } = await import("@tauri-apps/api/app");
     return getVersion();
   },
@@ -360,25 +350,6 @@ export const updater = {
     };
   },
 };
-
-/**
- * Changelog of a newer version, before installing it: the same `src/changelog.json`
- * from that release's tag (anonymous, like the update check). null = not reachable.
- */
-export async function fetchChangelog(version: string): Promise<ChangelogEntry[] | null> {
-  if (!isNative) {
-    const mock = { de: "Beispiel: Neuerung aus der kommenden Version", en: "Example: something new in the upcoming version" };
-    return [{ version, date: new Date().toISOString().slice(0, 10), items: [mock, mock] }, ...bundledChangelog];
-  }
-  try {
-    const r = await fetch(`https://raw.githubusercontent.com/Linux5Real/L4-Windows-NotchBar/v${version}/src/changelog.json`, {
-      signal: AbortSignal.timeout(8000),
-    });
-    return r.ok ? ((await r.json()) as ChangelogEntry[]) : null;
-  } catch {
-    return null;
-  }
-}
 
 // ---------- Autostart ----------
 

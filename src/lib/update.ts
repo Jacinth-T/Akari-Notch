@@ -1,5 +1,5 @@
 import { createStore } from "./store";
-import { updater, type ChangelogEntry } from "../platform/services";
+import { updater } from "../platform/services";
 
 type Phase = "idle" | "checking" | "current" | "available" | "downloading" | "error";
 
@@ -10,9 +10,7 @@ export const update = createStore<{
   version: string | null;
   progress: number;
   checkedAt: number | null;
-  /** Changelog of the new version (all versions, filtered in the UI); null = not loaded. */
-  notes: ChangelogEntry[] | null;
-}>({ current: null, phase: "idle", version: null, progress: 0, checkedAt: null, notes: null });
+}>({ current: null, phase: "idle", version: null, progress: 0, checkedAt: null });
 
 export async function checkForUpdate() {
   // No-op: automatic updates disabled
