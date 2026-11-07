@@ -7,3 +7,5 @@ src-tauri/gen
 
 # Launch-video workspace (frames, renders, intermediates)
 brag-output/
+
+release-out/
