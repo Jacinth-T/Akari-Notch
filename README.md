@@ -61,6 +61,10 @@ Akari Notch runs entirely locally:
 
 Built with **Tauri 2, React 19, TypeScript, Motion, and Tailwind CSS 4**.
 
+## Credits
+
+Built on [L4-Notchbar](https://github.com/Linux5Real/L4-Windows-NotchBar) by Linux5Real, licensed under GPL-3.0.
+
 ### Prerequisites
 
 - Node.js 22 or newer
