@@ -44,7 +44,14 @@ pub fn run() {
 
     tauri::Builder::default()
         // A second launch doesn't open a second notch.
-        .plugin(tauri_plugin_single_instance::init(|_, _, _| {}))
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("notch") {
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = window.show();
+                }
+            }
+            let _ = app.emit("notch://open", None::<&str>);
+        }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         // Updates: signed installers from GitHub, only on click in the settings.
         .plugin(tauri_plugin_updater::Builder::new().build())
