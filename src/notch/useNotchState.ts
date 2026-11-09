@@ -140,7 +140,7 @@ export function useNotchState() {
   useEffect(
     () =>
       holds.subscribe(() => {
-        if (!hovering.current && statusRef.current === "open" && mayAutoClose()) {
+        if (!hovering.current && !document.hasFocus() && statusRef.current === "open" && mayAutoClose()) {
           later(timing.leaveClose, "closed");
         }
       }),
@@ -151,7 +151,7 @@ export function useNotchState() {
   useEffect(
     () =>
       pinned.subscribe(() => {
-        if (!pinned.get() && !hovering.current && statusRef.current === "open" && mayAutoClose()) {
+        if (!pinned.get() && !hovering.current && !document.hasFocus() && statusRef.current === "open" && mayAutoClose()) {
           later(timing.leaveClose, "closed");
         }
       }),
@@ -162,7 +162,7 @@ export function useNotchState() {
   useEffect(() => {
     const onFocusOut = () => {
       window.setTimeout(() => {
-        if (!hovering.current && statusRef.current === "open" && mayAutoClose()) {
+        if (!hovering.current && !document.hasFocus() && statusRef.current === "open" && mayAutoClose()) {
           later(timing.leaveClose, "closed");
         }
       }, 0);

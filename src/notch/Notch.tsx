@@ -43,6 +43,11 @@ export function Notch() {
   const { tabId } = nav.use();
   // Hidden tool active (e.g. just disabled) → first visible one.
   const tab = tabId === settingsTab.id ? settingsTab : (visible.find((t) => t.id === tabId) ?? visible[0] ?? tabs[0]);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const tabIdRef = useRef(tab.id);
+  tabIdRef.current = tab.id;
+  const suppressAppsFocusRef = useRef(false);
   const np = useNowPlaying();
   const live = useLiveActivity();
 
@@ -158,17 +163,91 @@ export function Notch() {
     return () => window.clearTimeout(id);
   }, [status]);
 
-  // 1–9 switches tools while open and not typing.
+  // Shortcuts while open:
+  // - ArrowLeft/ArrowRight: next/previous tab (Alt+Arrow from anywhere, plain Arrow when not in inputs/sliders/controls)
+  // - 1–9: jump to tool by index (when not typing)
   useEffect(() => {
     if (status !== "open") return;
-    const onKey = (e: KeyboardEvent) => {
-      if (isTextField(e.target) || e.ctrlKey || e.altKey || e.metaKey) return;
-      const tab = visible[Number(e.key) - 1];
-      if (tab) navigate(tab.id);
+
+    const navigateTab = (key: "ArrowLeft" | "ArrowRight", tabsList: NotchTab[], currentTabId: string) => {
+      const currentIndex = tabsList.findIndex((t) => t.id === currentTabId);
+      let nextTab: NotchTab | undefined;
+
+      if (key === "ArrowRight") {
+        if (currentIndex === -1) {
+          nextTab = tabsList[0];
+        } else {
+          nextTab = tabsList[(currentIndex + 1) % tabsList.length];
+        }
+      } else {
+        if (currentIndex === -1) {
+          nextTab = tabsList[tabsList.length - 1];
+        } else {
+          nextTab = tabsList[(currentIndex - 1 + tabsList.length) % tabsList.length];
+        }
+      }
+
+      if (nextTab && nextTab.id !== currentTabId) {
+        suppressAppsFocusRef.current = nextTab.id === "apps";
+        if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+          document.activeElement.blur();
+        }
+        open();
+        navigate(nextTab.id);
+      }
     };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (!document.hasFocus()) return;
+
+      // Tab navigation via Arrow keys
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+        const tabsList = visibleRef.current;
+        if (tabsList.length === 0) return;
+
+        if (e.altKey) {
+          e.preventDefault();
+          navigateTab(e.key, tabsList, tabIdRef.current);
+          return;
+        }
+
+        if (!shouldIgnorePlainArrow(e, tabIdRef.current)) {
+          e.preventDefault();
+          navigateTab(e.key, tabsList, tabIdRef.current);
+          return;
+        }
+        return;
+      }
+
+      // 1–9 switches tools while open and not typing.
+      if (isTextField(e.target) || e.ctrlKey || e.altKey || e.metaKey) return;
+      const targetTab = visibleRef.current[Number(e.key) - 1];
+      if (targetTab) navigate(targetTab.id);
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (suppressAppsFocusRef.current && isSearchField(e.target)) {
+        (e.target as HTMLElement).blur();
+        suppressAppsFocusRef.current = false;
+      }
+    };
+
+    const onPointerDown = () => {
+      suppressAppsFocusRef.current = false;
+    };
+
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [status, visible]);
+    window.addEventListener("focusin", onFocusIn);
+    window.addEventListener("pointerdown", onPointerDown);
+
+    return () => {
+      suppressAppsFocusRef.current = false;
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [status]);
 
   return (
     <div
@@ -212,6 +291,7 @@ export function Notch() {
                   <AnimatePresence mode="popLayout" initial={false}>
                     <motion.div
                       key={tab.id}
+                      data-tab-view={tab.id}
                       className="absolute inset-0"
                       initial={{ opacity: 0, filter: "blur(4px)" }}
                       animate={{ opacity: 1, filter: "blur(0px)", transition: content.enter }}
@@ -495,4 +575,35 @@ function isSearchField(el: EventTarget | null): boolean {
 
 function isTextField(el: EventTarget | null): boolean {
   return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+}
+
+function shouldIgnorePlainArrow(e: KeyboardEvent, currentTabId: string): boolean {
+  if (e.defaultPrevented) return true;
+
+  // Settings tab is excluded from plain arrows (sidebar and content handle navigation internally)
+  if (currentTabId === settingsTab.id) return true;
+
+  const target = e.target;
+  if (!(target instanceof Element)) return false;
+
+  // Form controls, editable elements, and sliders
+  if (
+    target.closest(
+      "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='slider'], input[type='range']"
+    ) ||
+    (target as HTMLElement).isContentEditable
+  ) {
+    return true;
+  }
+
+  // Components that handle arrow keys or have internal lists/controls
+  if (
+    target.closest(
+      '[data-tab-view="apps"], [data-tab-view="settings"], [data-tab-view="timer"], [data-search]'
+    )
+  ) {
+    return true;
+  }
+
+  return false;
 }
