@@ -236,7 +236,7 @@ function Header({ title, onDragStart }: { title: string; onDragStart: (e: React.
   const isPinned = pinned.use();
   return (
     // Empty header space = drag handle.
-    <div data-drag-handle onPointerDown={onDragStart} className="flex shrink-0 items-center justify-between gap-3 pr-3 pl-5" style={{ height: HEADER_HEIGHT + 4 }}>
+    <div data-drag-handle onPointerDown={onDragStart} className="flex shrink-0 items-center justify-between gap-3 px-4" style={{ height: HEADER_HEIGHT + 4 }}>
       <div className="relative min-w-0 flex-1">
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.h2
@@ -273,7 +273,7 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
   const badge = updateReady;
 
   return (
-    <div className="flex shrink-0 items-start justify-center gap-0.5 px-4 pt-1" style={{ height: DOCK_HEIGHT }}>
+    <div className="flex shrink-0 items-center justify-center gap-0.5 px-4" style={{ height: DOCK_HEIGHT }}>
       {tabs.map((tab) => (
         <DockButton
           key={tab.id}
@@ -290,7 +290,7 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
           }}
         />
       ))}
-      <span aria-hidden className="mx-1.5 mt-2 h-4 w-px bg-separator" />
+      <span aria-hidden className="mx-1.5 h-4 w-px bg-separator" />
       <DockButton
         label={t(settingsTab.label)}
         icon={GearSix}

@@ -74,7 +74,7 @@ export const tabs: NotchTab[] = [
 ];
 
 /** Settings: reached via the gear, not in the tool bar. */
-export const settingsTab: NotchTab = { id: "settings", label: "Einstellungen", icon: GearSix, size: { w: 660, h: 460 }, View: SettingsView };
+export const settingsTab: NotchTab = { id: "settings", label: "Einstellungen", icon: GearSix, size: { w: 600, h: 440 }, View: SettingsView };
 
 export function findTab(id: string): NotchTab | undefined {
   return id === settingsTab.id ? settingsTab : tabs.find((t) => t.id === id);

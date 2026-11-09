@@ -18,7 +18,7 @@ export interface NotchGeometry {
 export const HEADER_HEIGHT = 32;
 
 /** Tool bar at the bottom of the open notch (like OmniNotch). */
-export const DOCK_HEIGHT = 46;
+export const DOCK_HEIGHT = 48;
 
 /** Padding when open. Inner radii = r − PADDING (concentric). */
 export const PADDING = 16;

@@ -90,7 +90,7 @@ export function SettingsView() {
   }, [section]);
 
   return (
-    <div className="flex h-full gap-3 px-4 pt-1 pb-3">
+    <div className="flex h-full min-w-0 gap-3 px-4 pt-1 pb-3">
       <nav className="flex w-[136px] shrink-0 flex-col gap-0.5">
         {pages.map((p) => {
           const active = p.id === page;
@@ -115,7 +115,7 @@ export function SettingsView() {
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.div
             key={page}
-            className="absolute inset-0 flex flex-col gap-4 overflow-y-auto pb-6 [scrollbar-width:none]"
+            className="absolute inset-0 flex flex-col gap-4 overflow-y-auto overflow-x-hidden pb-6 [scrollbar-width:none]"
             style={{ maskImage: "linear-gradient(180deg, #000 calc(100% - 28px), transparent)" }}
             initial={{ opacity: 0, filter: "blur(4px)" }}
             animate={{ opacity: 1, filter: "blur(0px)", transition: content.enter }}
