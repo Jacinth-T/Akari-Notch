@@ -72,8 +72,8 @@ export function formatWind(kmh: number): string {
 }
 
 /** Clock time in 24 h or 12 h; `period` is "AM"/"PM" (empty in 24 h) for a smaller second line. */
-export function formatTimeParts(date: Date | number): { time: string; period: string } {
-  const h12 = settings.get().units.clock === "12";
+export function formatTimeParts(date: Date | number, clockFormat?: "24" | "12"): { time: string; period: string } {
+  const h12 = (clockFormat ?? settings.get().units.clock) === "12";
   const parts = new Intl.DateTimeFormat(locale(), { hour: h12 ? "numeric" : "2-digit", minute: "2-digit", hour12: h12 }).formatToParts(date);
   const period = parts.find((p) => p.type === "dayPeriod")?.value ?? "";
   const time = parts

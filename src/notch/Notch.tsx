@@ -12,6 +12,7 @@ import { DOCK_HEIGHT, HEADER_HEIGHT, geometry, openGeometry, type NotchGeometry 
 import { HeaderButton, headerSlot } from "./header";
 import { sizeOverride } from "./size";
 import { NotchShape } from "./NotchShape";
+import { NotchClock } from "./NotchClock";
 import { drop } from "../platform/drop";
 import { settings } from "../settings/store";
 import { nav, navigate } from "./nav";
@@ -73,6 +74,7 @@ export function Notch() {
   // The idle line never passes through the small notch: line → slightly bigger line on
   // hover → open, and straight back to the line on close.
   const lineIdle = idleLine && !alert;
+  const showClock = status !== "open" && !line && !lineIdle && (shownLive === null || shownLive === "media");
   const shape =
     line || (lineIdle && status === "closed")
       ? geometry.line
@@ -191,6 +193,7 @@ export function Notch() {
       >
         <NotchShape geometry={shape} transition={transition} elevated={status === "open"}>
           <LiveSlot id={status === "open" ? null : shownLive} />
+          <NotchClock visible={showClock} />
           {!line && !idleLine && <PrivacyDots />}
 
           <AnimatePresence>
