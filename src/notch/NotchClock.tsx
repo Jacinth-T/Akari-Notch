@@ -62,11 +62,11 @@ export function NotchClockTime() {
 function ClockReadout({ time, period }: { time: string; period: string }) {
   return (
     <>
-      <span className="tabular text-footnote font-medium text-label-2 select-none">
+      <span className="tabular text-footnote font-medium text-label select-none">
         {time}
       </span>
       {period && (
-        <span className="ml-1 text-[10px] font-medium text-label-3 select-none">
+        <span className="ml-1 text-[10px] font-medium text-white/70 select-none">
           {period}
         </span>
       )}
