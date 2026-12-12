@@ -43,6 +43,8 @@ export interface Settings {
   gaming: { mode: "off" | "fullscreen" | "on" };
   /** Dots like on iPhone: mic/camera (green) or screen recording (red) in use. */
   privacyDots: boolean;
+  /** Show the clock on the right edge of the closed notch while music plays. */
+  clockWhileMusic: boolean;
   /** Discord call in the notch (local RPC, on = Discord tool enabled). The client secret is stored with the secrets. */
   discord: { clientId: string };
   alarm: { sound: AlarmSound; volume: number; duration: AlarmDuration };
@@ -99,6 +101,7 @@ const defaults: Settings = {
   display: { visibility: "always", monitor: null, offset: 0, focusStyle: "dim", idleStyle: "notch" },
   gaming: { mode: "off" },
   privacyDots: false,
+  clockWhileMusic: false,
   discord: { clientId: "" },
   alarm: { sound: "chime", volume: 0.7, duration: 5 },
   language: "en",

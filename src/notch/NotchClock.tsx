@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { content } from "../design/motion";
 import { formatTimeParts } from "../lib/format";
 import { settings } from "../settings/store";
@@ -37,18 +37,40 @@ export function NotchClock({ visible }: NotchClockProps) {
             className="flex items-baseline transition-transform duration-200"
             style={{ transform: hasDots ? "translateX(-6px)" : undefined }}
           >
-            <span className="tabular text-footnote font-medium text-label-2 select-none">
-              {time}
-            </span>
-            {period && (
-              <span className="ml-1 text-[10px] font-medium text-label-3 select-none">
-                {period}
-              </span>
-            )}
+            <ClockReadout time={time} period={period} />
           </div>
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+/** Compact clock readout for the right edge of the closed notch while music plays. */
+export function NotchClockTime() {
+  const isPresent = useIsPresent();
+  const now = useMinuteClock(isPresent);
+  const clockFormat = settings.use().units.clock;
+  const { time, period } = formatTimeParts(now, clockFormat);
+
+  return (
+    <div className="flex shrink-0 items-baseline">
+      <ClockReadout time={time} period={period} />
+    </div>
+  );
+}
+
+function ClockReadout({ time, period }: { time: string; period: string }) {
+  return (
+    <>
+      <span className="tabular text-footnote font-medium text-label-2 select-none">
+        {time}
+      </span>
+      {period && (
+        <span className="ml-1 text-[10px] font-medium text-label-3 select-none">
+          {period}
+        </span>
+      )}
+    </>
   );
 }
 

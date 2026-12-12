@@ -274,6 +274,13 @@ function General() {
           ]}
         />
       </Row>
+      <Row label={t("Uhr bei Musik anzeigen")}>
+        <Switch
+          label={t("Uhr bei Musik anzeigen")}
+          checked={s.clockWhileMusic}
+          onChange={(clockWhileMusic) => updateSettings({ clockWhileMusic })}
+        />
+      </Row>
       <Row label={t("Öffnen")}>
         <Segmented
           id="open-mode"

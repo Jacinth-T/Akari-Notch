@@ -79,7 +79,7 @@ export function Notch() {
   // The idle line never passes through the small notch: line → slightly bigger line on
   // hover → open, and straight back to the line on close.
   const lineIdle = idleLine && !alert;
-  const showClock = status !== "open" && !line && !lineIdle && (shownLive === null || shownLive === "media");
+  const showClock = status !== "open" && !line && !lineIdle && shownLive === null;
   const shape =
     line || (lineIdle && status === "closed")
       ? geometry.line
