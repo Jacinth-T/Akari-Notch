@@ -28,6 +28,9 @@ import {
 const MAX_SUGGESTIONS = 5;
 const MENU_EDGE = 8;
 const SUGGESTION_ROW_H = 30;
+const TILE_ICON_SIZE = 56;
+const TILE_ICON_RADIUS = Math.round(TILE_ICON_SIZE * 0.22);
+const TILE_LETTER_FONT_SIZE = Math.round(TILE_ICON_SIZE * 0.24);
 
 interface MenuPos {
   left: number;
@@ -187,22 +190,38 @@ function LaunchpadTile({
         unavailable ? "opacity-50" : ""
       }`}
     >
-      <div className="flex size-16 shrink-0 items-center justify-center">
+      <div
+        className="flex shrink-0 items-center justify-center"
+        style={{ width: TILE_ICON_SIZE, height: TILE_ICON_SIZE }}
+      >
         {showIcon ? (
           <img
             src={entry.icon!}
             alt=""
             draggable={false}
             onError={() => setImgError(true)}
-            className="size-16 rounded-[14px] object-contain"
+            className="object-contain"
+            style={{
+              width: TILE_ICON_SIZE,
+              height: TILE_ICON_SIZE,
+              borderRadius: TILE_ICON_RADIUS,
+            }}
           />
         ) : (
-          <span className="flex size-16 items-center justify-center rounded-[14px] bg-fill-2 text-title font-semibold text-label-2 uppercase select-none">
+          <span
+            className="flex items-center justify-center bg-fill-2 font-semibold text-label-2 uppercase select-none"
+            style={{
+              width: TILE_ICON_SIZE,
+              height: TILE_ICON_SIZE,
+              borderRadius: TILE_ICON_RADIUS,
+              fontSize: TILE_LETTER_FONT_SIZE,
+            }}
+          >
             {letter}
           </span>
         )}
       </div>
-      <span className="line-clamp-2 w-full break-words text-caption leading-[14px] text-label-2 select-none group-hover:text-label">
+      <span className="line-clamp-2 w-full break-words text-caption leading-[16px] text-label-2 select-none group-hover:text-label">
         {entry.title}
       </span>
     </button>
