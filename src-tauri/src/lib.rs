@@ -154,6 +154,11 @@ pub fn run() {
             apps::sync_added_apps,
             apps::check_added_apps,
             apps::pick_app_file,
+            apps::launch_target,
+            apps::check_launchpad_target,
+            apps::pick_launchpad_target,
+            apps::pick_launchpad_icon,
+            apps::get_path_icon,
         ])
         .setup(move |app| {
             let window = app.get_webview_window("notch").expect("window 'notch' missing");

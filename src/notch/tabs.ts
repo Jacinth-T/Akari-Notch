@@ -6,6 +6,7 @@ import {
   ClipboardText,
   CloudSun,
   Cpu,
+  DotsNine,
   Gauge,
   GearSix,
   SquaresFour,
@@ -36,6 +37,7 @@ import { DiscordView } from "../features/discord/DiscordView";
 import { VaultView } from "../features/vault/VaultView";
 import { SettingsView } from "../features/settings/SettingsView";
 import { AppsView } from "../features/apps/AppsView";
+import { LaunchpadView } from "../features/launchpad/LaunchpadView";
 
 /**
  * Registry of all tools in the open notch. New tool = new entry here
@@ -71,6 +73,7 @@ export const tabs: NotchTab[] = [
   { id: "discord", label: "Discord", icon: DiscordLogo, size: { w: 520, h: 210 }, View: DiscordView },
   { id: "vault", label: "Tresor", icon: Vault, size: { w: 560, h: 324 }, View: VaultView },
   { id: "apps", label: "Apps", icon: AppWindow, size: { w: 520, h: 380 }, View: AppsView },
+  { id: "launchpad", label: "Launchpad", icon: DotsNine, size: { w: 520, h: 380 }, View: LaunchpadView },
 ];
 
 /** Settings: reached via the gear, not in the tool bar. */

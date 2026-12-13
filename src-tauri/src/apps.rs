@@ -331,7 +331,7 @@ pub async fn refresh_apps(app: AppHandle) -> Result<Vec<AppEntry>, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Executes a .lnk shortcut using ShellExecute.
+/// Executes a .lnk shortcut, .exe, or URL using ShellExecute.
 pub fn launch_lnk(lnk_path: &str) -> Result<(), String> {
     let wide_path: Vec<u16> = lnk_path.encode_utf16().chain(Some(0)).collect();
     let ret = unsafe {
@@ -351,6 +351,65 @@ pub fn launch_lnk(lnk_path: &str) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+/// Launches a Launchpad target (`.exe`, `.lnk`, or `http://`/`https://` URL).
+#[tauri::command]
+pub fn launch_target(target: String, kind: String) -> Result<(), String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("missing".to_string());
+    }
+
+    match kind.as_str() {
+        "exe" | "lnk" => {
+            let p = Path::new(trimmed);
+            if !p.is_file() {
+                return Err("missing".to_string());
+            }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext != "exe" && ext != "lnk" {
+                return Err("unsupported".to_string());
+            }
+            launch_lnk(trimmed).map_err(|e| format!("Failed to launch '{}': {}", trimmed, e))
+        }
+        "url" => {
+            let lower = trimmed.to_ascii_lowercase();
+            let rest = if let Some(r) = lower.strip_prefix("https://") {
+                r
+            } else if let Some(r) = lower.strip_prefix("http://") {
+                r
+            } else {
+                return Err("invalid_url".to_string());
+            };
+            if rest.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err("invalid_url".to_string());
+            }
+            launch_lnk(trimmed).map_err(|e| format!("Failed to open '{}': {}", trimmed, e))
+        }
+        _ => Err("unsupported".to_string()),
+    }
+}
+
+/// Validates whether a typed Launchpad target path points to an existing `.exe` or `.lnk` file.
+#[tauri::command]
+pub fn check_launchpad_target(path: String) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    if !p.is_file() {
+        return false;
+    }
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
+        .unwrap_or(false)
 }
 
 /// Launches the app associated with the given ID using ShellExecute on its .lnk or .exe file.
@@ -538,6 +597,131 @@ pub async fn pick_app_file(
     res
 }
 
+/// Runs a modal native dialog on a blocking thread while keeping the notch behind it and restoring focus afterwards.
+async fn run_native_dialog<T, F>(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    f: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Option<isize>) -> Result<T, String> + Send + 'static,
+{
+    if let Some(display) = app.try_state::<DisplayState>() {
+        display.set_dialog_open(true);
+    }
+    let _ = window.set_always_on_top(false);
+    let own_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+
+    let res = tauri::async_runtime::spawn_blocking(move || f(own_hwnd))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Some(display) = app.try_state::<DisplayState>() {
+        display.set_dialog_open(false);
+    }
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    if let Some(hit) = app.try_state::<HitState>() {
+        hit.refresh();
+    }
+
+    res
+}
+
+/// Opens the native file picker for Launchpad (`.exe` / `.lnk`) without modifying `AppsState.added`.
+#[tauri::command]
+pub async fn pick_launchpad_target(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<PickedApp>, String> {
+    run_native_dialog(&app, &window, open_app_file_dialog).await
+}
+
+/// Opens a native image picker (`png`, `jpg`, `jpeg`, `webp`, `ico`, `bmp`, `gif`),
+/// decodes and resizes to 128x128, and returns a PNG data URL.
+fn open_icon_file_dialog(own_hwnd: Option<isize>) -> Result<Option<String>, String> {
+    const ERROR_CANCELLED_HR: HRESULT = HRESULT::from_win32(1223);
+    let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+
+    let chosen: Result<Option<String>, String> = (|| {
+        let dialog: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| e.to_string())?;
+
+        unsafe {
+            let mut opts = dialog.GetOptions().map_err(|e| e.to_string())?;
+            opts |= FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+            dialog.SetOptions(opts).map_err(|e| e.to_string())?;
+
+            let filters = [COMDLG_FILTERSPEC {
+                pszName: w!("Images (*.png; *.jpg; *.jpeg; *.webp; *.ico; *.bmp; *.gif)"),
+                pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.ico;*.bmp;*.gif"),
+            }];
+            dialog.SetFileTypes(&filters).map_err(|e| e.to_string())?;
+            dialog.SetFileTypeIndex(1).map_err(|e| e.to_string())?;
+
+            let owner = own_hwnd.map(|h| HWND(h as *mut _));
+            if let Err(err) = dialog.Show(owner) {
+                if err.code() == ERROR_CANCELLED_HR {
+                    return Ok(None);
+                }
+                return Err(err.to_string());
+            }
+
+            let item = dialog.GetResult().map_err(|e| e.to_string())?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e| e.to_string())?;
+            let path_str = pwstr.to_string().map_err(|e| e.to_string());
+            CoTaskMemFree(Some(pwstr.0.cast()));
+            Ok(Some(path_str?))
+        }
+    })();
+
+    if com_initialized {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+
+    let Some(path_str) = chosen? else {
+        return Ok(None);
+    };
+
+    let path = Path::new(&path_str);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "ico" | "bmp" | "gif"
+    ) {
+        return Err("unsupported".to_string());
+    }
+
+    let img = image::open(path).map_err(|_| "invalid_image".to_string())?;
+    let resized = img.resize(128, 128, image::imageops::FilterType::Lanczos3);
+    let mut png = Vec::new();
+    resized
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|_| "invalid_image".to_string())?;
+
+    Ok(Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    )))
+}
+
+/// Opens a native image picker for a Launchpad entry icon.
+#[tauri::command]
+pub async fn pick_launchpad_icon(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<String>, String> {
+    run_native_dialog(&app, &window, open_icon_file_dialog).await
+}
+
 /// Returns the modification time of a `.lnk` file in seconds since UNIX epoch.
 fn get_lnk_mtime(path: &str) -> u64 {
     std::fs::metadata(path)
@@ -642,11 +826,11 @@ unsafe fn hbitmap_to_rgba(hbitmap: HBITMAP) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(w as u32, h as u32, px)
 }
 
-/// Encodes an RgbaImage to PNG bytes, downscaling oversized images (> 64px) to 64x64.
-fn encode_rgba_to_png(img: image::RgbaImage) -> Option<Vec<u8>> {
-    // 32x32 shown; extract at 64 and downscale for crisp high-DPI (125% scaling).
-    let final_img = if img.width() > 64 || img.height() > 64 {
-        image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Lanczos3)
+/// Encodes an RgbaImage to PNG bytes, downscaling oversized images (> max_px) to max_px x max_px.
+/// Smaller images are returned unscaled.
+fn encode_rgba_to_png_max(img: image::RgbaImage, max_px: u32) -> Option<Vec<u8>> {
+    let final_img = if img.width() > max_px || img.height() > max_px {
+        image::imageops::resize(&img, max_px, max_px, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
@@ -657,13 +841,22 @@ fn encode_rgba_to_png(img: image::RgbaImage) -> Option<Vec<u8>> {
     Some(png)
 }
 
-/// Extracts an icon using IShellItemImageFactory (preferred, avoids shortcut arrow overlay).
-fn extract_shell_item_icon(path: &str) -> Option<Vec<u8>> {
+/// Encodes an RgbaImage to PNG bytes, downscaling oversized images (> 64px) to 64x64.
+fn encode_rgba_to_png(img: image::RgbaImage) -> Option<Vec<u8>> {
+    // 32x32 shown; extract at 64 and downscale for crisp high-DPI (125% scaling).
+    encode_rgba_to_png_max(img, 64)
+}
+
+/// Extracts an icon using IShellItemImageFactory at `size_px` (caps to `size_px`, never upscales smaller icons).
+fn extract_shell_item_icon_size(path: &str, size_px: i32) -> Option<Vec<u8>> {
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let factory: IShellItemImageFactory =
             SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
-        let size = SIZE { cx: 64, cy: 64 };
+        let size = SIZE {
+            cx: size_px,
+            cy: size_px,
+        };
         let hbitmap = factory
             .GetImage(size, SIIGBF_ICONONLY)
             .or_else(|_| factory.GetImage(size, SIIGBF_RESIZETOFIT))
@@ -671,8 +864,75 @@ fn extract_shell_item_icon(path: &str) -> Option<Vec<u8>> {
         let img = hbitmap_to_rgba(hbitmap);
         let _ = DeleteObject(hbitmap.into());
         let img = img?;
-        encode_rgba_to_png(img)
+        encode_rgba_to_png_max(img, size_px as u32)
     }
+}
+
+/// Extracts an icon using IShellItemImageFactory (preferred, avoids shortcut arrow overlay).
+fn extract_shell_item_icon(path: &str) -> Option<Vec<u8>> {
+    extract_shell_item_icon_size(path, 64)
+}
+
+/// Extracts a 128 px PNG data URL for any `.exe` or `.lnk` path using the shell image factory
+/// (returning smaller icons unscaled if only a smaller icon is available).
+#[tauri::command]
+pub async fn get_path_icon(path: String) -> Result<Option<String>, String> {
+    let trimmed = path.trim().to_string();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let p = Path::new(&trimmed);
+    if !p.is_file() {
+        return Ok(None);
+    }
+    let is_supported = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
+        .unwrap_or(false);
+    if !is_supported {
+        return Ok(None);
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+
+        let mut png_bytes = extract_shell_item_icon_size(&trimmed, 128);
+        if png_bytes.is_none()
+            && Path::new(&trimmed)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        {
+            if let Some(target) = unsafe {
+                CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                    .ok()
+                    .and_then(|link| {
+                        let persist: IPersistFile = link.cast().ok()?;
+                        resolve_lnk_target(&link, &persist, Path::new(&trimmed))
+                    })
+            } {
+                if !target.is_empty() {
+                    png_bytes = extract_shell_item_icon_size(&target, 128);
+                }
+            }
+        }
+
+        if com_initialized {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+
+        png_bytes.map(|bytes| {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&bytes)
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Converts a Win32 HICON to PNG bytes.

@@ -11,7 +11,10 @@ export interface Store<T> {
  * Minimal global store. With `persist` the state is mirrored to localStorage
  * (in Tauri the WebView profile persists).
  */
-export function createStore<T>(initial: T, options: { persist?: string } = {}): Store<T> {
+export function createStore<T>(
+  initial: T,
+  options: { persist?: string; onPersistError?: (error: unknown) => void } = {},
+): Store<T> {
   const key = options.persist && `notch:${options.persist}`;
   let state = initial;
   if (key) {
@@ -28,7 +31,14 @@ export function createStore<T>(initial: T, options: { persist?: string } = {}): 
     get: () => state,
     set(next) {
       state = typeof next === "function" ? (next as (prev: T) => T)(state) : next;
-      if (key) localStorage.setItem(key, JSON.stringify(state));
+      if (key) {
+        try {
+          localStorage.setItem(key, JSON.stringify(state));
+        } catch (error) {
+          console.warn(`Failed to persist ${key}:`, error);
+          options.onPersistError?.(error);
+        }
+      }
       listeners.forEach((l) => l());
     },
     subscribe(listener) {

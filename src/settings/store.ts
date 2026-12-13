@@ -78,6 +78,7 @@ export const TOOL_IDS = [
   "discord",
   "vault",
   "apps",
+  "launchpad",
 ] as const;
 
 const DEFAULT_OFF = new Set<string>(["system", "discord", "trading", "vault"]);
