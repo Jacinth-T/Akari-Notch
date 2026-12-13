@@ -1,21 +1,243 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createStore } from "../../lib/store";
+import { holdOpen } from "../../notch/useNotchState";
 import { isNative } from "../../platform/native";
 
-export interface AppEntry {
+export type AppKind = "exe" | "lnk";
+export type AppSource = "indexed" | "added";
+
+/** Raw entry returned by the Rust Start Menu index. */
+export interface IndexedAppEntry {
   id: string;
   name: string;
   target_path: string;
   lnk_path: string;
 }
 
-export const appsStore = createStore<AppEntry[]>([]);
+/** User-added app persisted separately from the Start Menu index. */
+export interface AddedApp {
+  id: string;
+  name: string;
+  targetPath: string;
+  lnkPath: string;
+  kind: AppKind;
+}
+
+/** Unified app entry returned by the merged list selector/hook for AppsView and future views. */
+export interface AppEntry {
+  id: string;
+  name: string;
+  target_path: string;
+  lnk_path: string;
+  kind: AppKind;
+  source: AppSource;
+  available: boolean;
+}
+
+interface PickedAppResult {
+  id: string;
+  name: string;
+  target_path: string;
+  lnk_path: string;
+  kind: string;
+}
+
+export type AddAppOutcome =
+  | { status: "added"; app: AddedApp }
+  | { status: "cancelled" }
+  | { status: "error"; reason: "duplicate" | "missing" | "unsupported" | "failed" };
+
+export const appsStore = createStore<IndexedAppEntry[]>([]);
+
+/** User-added portable apps and shortcuts, persisted like other settings. */
+export const addedApps = createStore<AddedApp[]>([], { persist: "apps-added" });
+
+/** IDs of user-added apps whose files are currently missing on disk. */
+export const unavailableApps = createStore<string[]>([]);
 
 /** Pinned app IDs in the order they were pinned. */
 export const pinnedApps = createStore<string[]>([], { persist: "apps-pinned" });
 
 /** Recently launched app IDs, newest first. */
 export const recentApps = createStore<string[]>([], { persist: "apps-recent" });
+
+function normalizeAppPath(p: string): string {
+  return p.trim().replace(/^\\\\\?\\/, "").replace(/\//g, "\\").toLowerCase();
+}
+
+function dedupeKey(targetPath: string, lnkPath: string): string {
+  return normalizeAppPath(targetPath || lnkPath);
+}
+
+function buildMergedApps(): AppEntry[] {
+  const indexed = appsStore.get();
+  const added = addedApps.get();
+  const unavailableSet = new Set(unavailableApps.get());
+  const seenIds = new Set<string>();
+  const merged: AppEntry[] = [];
+
+  for (const item of indexed) {
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    merged.push({
+      ...item,
+      kind: "lnk",
+      source: "indexed",
+      available: true,
+    });
+  }
+
+  for (const item of added) {
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    merged.push({
+      id: item.id,
+      name: item.name,
+      target_path: item.targetPath,
+      lnk_path: item.lnkPath || item.targetPath,
+      kind: item.kind === "exe" ? "exe" : "lnk",
+      source: "added",
+      available: !unavailableSet.has(item.id),
+    });
+  }
+
+  merged.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+  return merged;
+}
+
+/** Single merged list of Start Menu indexed apps plus user-added apps with a uniform shape. */
+export const mergedAppsStore = createStore<AppEntry[]>(buildMergedApps());
+
+function rebuildMergedApps() {
+  mergedAppsStore.set(buildMergedApps());
+}
+
+appsStore.subscribe(rebuildMergedApps);
+addedApps.subscribe(rebuildMergedApps);
+unavailableApps.subscribe(rebuildMergedApps);
+
+/** Selector returning the merged list of indexed and user-added apps. */
+export function getMergedApps(): AppEntry[] {
+  return mergedAppsStore.get();
+}
+
+/** React hook returning the merged list of indexed and user-added apps. */
+export function useApps(): AppEntry[] {
+  return mergedAppsStore.use();
+}
+
+function toBackendEntries(list: AddedApp[]): IndexedAppEntry[] {
+  return list.map((a) => ({
+    id: a.id,
+    name: a.name,
+    target_path: a.targetPath,
+    lnk_path: a.lnkPath || a.targetPath,
+  }));
+}
+
+let syncPromise: Promise<void> | null = null;
+
+export function syncAddedApps(): Promise<void> {
+  if (!isNative) return Promise.resolve();
+  const run = invoke<string[]>("sync_added_apps", { apps: toBackendEntries(addedApps.get()) })
+    .then((missing) => {
+      unavailableApps.set(missing);
+    })
+    .catch((err) => {
+      console.error("Failed to sync added apps:", err);
+    });
+  syncPromise = run;
+  return run;
+}
+
+export async function ensureAddedAppsSynced(): Promise<void> {
+  if (!isNative) return;
+  if (!syncPromise) {
+    await syncAddedApps();
+    return;
+  }
+  await syncPromise;
+}
+
+if (isNative) {
+  void syncAddedApps();
+}
+
+export async function checkAddedAppsAvailability(): Promise<void> {
+  if (!isNative || addedApps.get().length === 0) return;
+  await ensureAddedAppsSynced();
+  try {
+    const missing = await invoke<string[]>("check_added_apps");
+    unavailableApps.set(missing);
+  } catch (err) {
+    console.error("Failed to check added apps:", err);
+  }
+}
+
+export async function pickAndAddApp(): Promise<AddAppOutcome> {
+  if (!isNative) return { status: "cancelled" };
+
+  holdOpen(true);
+  try {
+    const picked = await invoke<PickedAppResult | null>("pick_app_file");
+    if (!picked) {
+      return { status: "cancelled" };
+    }
+
+    const pickedTargetKey = dedupeKey(picked.target_path, picked.lnk_path);
+    const pickedLnkKey = normalizeAppPath(picked.lnk_path);
+    const existing = getMergedApps();
+    const isDuplicate = existing.some((a) => {
+      const existingKey = dedupeKey(a.target_path, a.lnk_path);
+      if (pickedTargetKey && existingKey && pickedTargetKey === existingKey) return true;
+      if (pickedLnkKey && normalizeAppPath(a.lnk_path) === pickedLnkKey) return true;
+      return false;
+    });
+    if (isDuplicate) {
+      return { status: "error", reason: "duplicate" };
+    }
+
+    const nextEntry: AddedApp = {
+      id: picked.id,
+      name: picked.name,
+      targetPath: picked.target_path,
+      lnkPath: picked.lnk_path,
+      kind: picked.kind === "exe" ? "exe" : "lnk",
+    };
+
+    const nextList = [...addedApps.get(), nextEntry];
+    const missing = await invoke<string[]>("sync_added_apps", { apps: toBackendEntries(nextList) });
+    unavailableApps.set(missing);
+    addedApps.set(nextList);
+
+    return { status: "added", app: nextEntry };
+  } catch (err) {
+    if (err === "missing") return { status: "error", reason: "missing" };
+    if (err === "unsupported") return { status: "error", reason: "unsupported" };
+    console.error("Failed to add app:", err);
+    return { status: "error", reason: "failed" };
+  } finally {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (!document.hasFocus()) {
+      try {
+        await invoke("keyboard_focus", { focus: true });
+      } catch {
+        // ignore
+      }
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+    holdOpen(false);
+  }
+}
+
+export function removeAddedApp(id: string) {
+  if (!addedApps.get().some((a) => a.id === id)) return;
+  addedApps.set((prev) => prev.filter((a) => a.id !== id));
+  pinnedApps.set((prev) => prev.filter((p) => p !== id));
+  recentApps.set((prev) => prev.filter((r) => r !== id));
+  unavailableApps.set((prev) => prev.filter((u) => u !== id));
+  void syncAddedApps();
+}
 
 export function togglePinApp(id: string) {
   pinnedApps.set((prev) => {
@@ -35,28 +257,32 @@ export function recordLaunch(id: string) {
 }
 
 export async function fetchApps(): Promise<AppEntry[]> {
-  if (!isNative) return [];
-  const list = await invoke<AppEntry[]>("list_apps");
+  if (!isNative) return getMergedApps();
+  const [list] = await Promise.all([
+    invoke<IndexedAppEntry[]>("list_apps"),
+    ensureAddedAppsSynced(),
+  ]);
   appsStore.set(list);
-  return list;
+  return getMergedApps();
 }
 
 export async function refreshApps(): Promise<AppEntry[]> {
-  if (!isNative) return [];
-  const list = await invoke<AppEntry[]>("refresh_apps");
+  if (!isNative) return getMergedApps();
+  const list = await invoke<IndexedAppEntry[]>("refresh_apps");
   if (list && Array.isArray(list) && list.length > 0) {
     appsStore.set(list);
-    return list;
+    return getMergedApps();
   }
-  const reRead = await invoke<AppEntry[]>("list_apps");
+  const reRead = await invoke<IndexedAppEntry[]>("list_apps");
   appsStore.set(reRead);
-  return reRead;
+  return getMergedApps();
 }
 
 let lastRefreshTime = 0;
 const REFRESH_INTERVAL_MS = 60_000;
 
 export async function checkFreshness(): Promise<void> {
+  void checkAddedAppsAvailability();
   const now = Date.now();
   if (now - lastRefreshTime < REFRESH_INTERVAL_MS) {
     return;
@@ -71,7 +297,15 @@ export async function checkFreshness(): Promise<void> {
 
 export async function launchApp(id: string): Promise<void> {
   if (!isNative) return;
-  await invoke("launch_app", { id });
+  await ensureAddedAppsSynced();
+  try {
+    await invoke("launch_app", { id });
+  } catch (err) {
+    if (err === "missing" && addedApps.get().some((a) => a.id === id)) {
+      unavailableApps.set((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    }
+    throw err;
+  }
   recordLaunch(id);
 }
 

@@ -9,6 +9,7 @@
 //! `notch://fullscreen` and the frontend shows FPS and load.
 //! `offset` moves the notch sideways (dragging), clamped to the monitor.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -24,7 +25,16 @@ use crate::hit_test::HitState;
 const POLL: Duration = Duration::from_millis(400);
 
 #[derive(Default)]
-pub struct DisplayState(Mutex<Config>);
+pub struct DisplayState {
+    config: Mutex<Config>,
+    dialog_open: AtomicBool,
+}
+
+impl DisplayState {
+    pub fn set_dialog_open(&self, open: bool) {
+        self.dialog_open.store(open, Ordering::Relaxed);
+    }
+}
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,10 +83,10 @@ pub fn display_monitors(window: WebviewWindow) -> Vec<MonitorInfo> {
 #[tauri::command]
 pub fn display_apply(config: Config, window: WebviewWindow, state: State<'_, DisplayState>) {
     let moved = {
-        let cur = state.0.lock().unwrap();
+        let cur = state.config.lock().unwrap();
         cur.monitor != config.monitor || cur.offset != config.offset
     };
-    *state.0.lock().unwrap() = config;
+    *state.config.lock().unwrap() = config;
     if moved {
         let _ = place(&window, &state);
     }
@@ -85,7 +95,7 @@ pub fn display_apply(config: Config, window: WebviewWindow, state: State<'_, Dis
 /// Centered and flush at the top of the chosen monitor (primary otherwise).
 pub fn place(window: &WebviewWindow, state: &DisplayState) -> tauri::Result<()> {
     let (wanted, offset) = {
-        let c = state.0.lock().unwrap();
+        let c = state.config.lock().unwrap();
         (c.monitor.clone(), c.offset)
     };
     let monitors = window.available_monitors()?;
@@ -114,8 +124,11 @@ pub fn spawn(app: AppHandle, window: WebviewWindow) {
         loop {
             thread::sleep(POLL);
             let state = app.state::<DisplayState>();
+            if state.dialog_open.load(Ordering::Relaxed) {
+                continue;
+            }
             let (hide_fullscreen, gaming) = {
-                let c = state.0.lock().unwrap();
+                let c = state.config.lock().unwrap();
                 (c.hide_fullscreen, c.gaming)
             };
             let foreground = unsafe { GetForegroundWindow() };

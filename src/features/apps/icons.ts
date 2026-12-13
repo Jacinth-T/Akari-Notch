@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isNative } from "../../platform/native";
+import { ensureAddedAppsSynced } from "./store";
 
 /** In-memory icon cache: app id -> data URL (or null if extraction failed) */
 const cache = new Map<string, string | null>();
@@ -47,6 +48,7 @@ async function processQueue() {
     if (!isNative) {
       cache.set(id, null);
     } else {
+      await ensureAddedAppsSynced();
       const dataUrl = await invoke<string | null>("get_app_icon", { id });
       cache.set(id, dataUrl);
     }

@@ -8,24 +8,30 @@ use std::time::Instant;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager, State};
-use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::SIZE;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use windows::core::{w, Interface, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{HWND, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, IPersistFile, STGM,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, IShellLinkW, ShellExecuteW, ShellLink, SHCreateItemFromParsingName,
-    SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+    FileOpenDialog, IFileOpenDialog, IShellItemImageFactory, IShellLinkW, ShellExecuteW, ShellLink,
+    SHCreateItemFromParsingName, SHGetFileInfoW, FOS_FILEMUSTEXIST, FOS_NOCHANGEDIR,
+    FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SIGDN_FILESYSPATH, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
 };
+
+use crate::display::DisplayState;
+use crate::hit_test::HitState;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppEntry {
@@ -33,6 +39,15 @@ pub struct AppEntry {
     pub name: String,
     pub target_path: String,
     pub lnk_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PickedApp {
+    pub id: String,
+    pub name: String,
+    pub target_path: String,
+    pub lnk_path: String,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,8 +59,43 @@ pub struct CachedIcon {
 #[derive(Default)]
 pub struct AppsState {
     pub apps: Mutex<Vec<AppEntry>>,
+    pub added: Mutex<Vec<AppEntry>>,
     pub loaded: AtomicBool,
     pub icon_cache: Mutex<HashMap<String, CachedIcon>>,
+}
+
+/// Normalizes a filesystem path for stable ID generation and availability checks.
+fn normalize_path(path: &str) -> String {
+    let canonical = std::fs::canonicalize(path)
+        .ok()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    canonical
+        .trim()
+        .trim_start_matches(r"\\?\")
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+/// Looks up an app entry across both Start Menu indexed apps and user-added apps.
+fn find_app_entry(state: &AppsState, id: &str) -> Option<AppEntry> {
+    if let Some(entry) = state.apps.lock().unwrap().iter().find(|a| a.id == id).cloned() {
+        return Some(entry);
+    }
+    state.added.lock().unwrap().iter().find(|a| a.id == id).cloned()
+}
+
+/// Checks whether a user-added app's file (and resolved target, if different) still exists on disk.
+fn is_added_entry_available(entry: &AppEntry) -> bool {
+    if !Path::new(&entry.lnk_path).is_file() {
+        return false;
+    }
+    if !entry.target_path.is_empty()
+        && normalize_path(&entry.target_path) != normalize_path(&entry.lnk_path)
+    {
+        return Path::new(&entry.target_path).exists();
+    }
+    true
 }
 
 /// Generates a deterministic 16-character hex ID from the shortcut path.
@@ -303,16 +353,189 @@ pub fn launch_lnk(lnk_path: &str) -> Result<(), String> {
     }
 }
 
-/// Launches the app associated with the given ID using ShellExecute on its .lnk file.
+/// Launches the app associated with the given ID using ShellExecute on its .lnk or .exe file.
 #[tauri::command]
 pub fn launch_app(id: String, state: State<'_, AppsState>) -> Result<(), String> {
-    let entry = {
-        let apps = state.apps.lock().unwrap();
-        apps.iter().find(|a| a.id == id).cloned()
+    let entry = find_app_entry(&state, &id)
+        .ok_or_else(|| format!("App with ID '{}' not found", id))?;
+    if !Path::new(&entry.lnk_path).is_file() {
+        return Err("missing".to_string());
+    }
+    launch_lnk(&entry.lnk_path).map_err(|e| format!("Failed to launch '{}': {}", entry.name, e))
+}
+
+/// Syncs persisted user-added apps into backend state so launch and icon commands reuse the same code path.
+/// Returns IDs of user-added apps whose files are currently missing on disk.
+#[tauri::command]
+pub fn sync_added_apps(apps: Vec<AppEntry>, state: State<'_, AppsState>) -> Vec<String> {
+    let unavailable = apps
+        .iter()
+        .filter(|a| !is_added_entry_available(a))
+        .map(|a| a.id.clone())
+        .collect();
+    *state.added.lock().unwrap() = apps;
+    unavailable
+}
+
+/// Re-checks disk availability for synced user-added apps.
+#[tauri::command]
+pub fn check_added_apps(state: State<'_, AppsState>) -> Vec<String> {
+    state
+        .added
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|a| !is_added_entry_available(a))
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+/// Inspects a chosen `.exe` or `.lnk` file and builds a `PickedApp` descriptor.
+fn inspect_picked_file(path_str: &str) -> Result<PickedApp, String> {
+    let path = Path::new(path_str);
+    if !path.is_file() {
+        return Err("missing".to_string());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "exe" && ext != "lnk" {
+        return Err("unsupported".to_string());
+    }
+
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "unsupported".to_string())?;
+
+    let target_path = if ext == "lnk" {
+        let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        let resolved = unsafe {
+            CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .ok()
+                .and_then(|link| {
+                    let persist: IPersistFile = link.cast().ok()?;
+                    resolve_lnk_target(&link, &persist, path)
+                })
+        }
+        .unwrap_or_default();
+        if com_initialized {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+        if !resolved.is_empty() && !Path::new(&resolved).exists() {
+            return Err("missing".to_string());
+        }
+        resolved
+    } else {
+        path_str.to_string()
     };
 
-    let entry = entry.ok_or_else(|| format!("App with ID '{}' not found", id))?;
-    launch_lnk(&entry.lnk_path).map_err(|e| format!("Failed to launch '{}': {}", entry.name, e))
+    let id = app_id(&format!("user:{}", normalize_path(path_str)));
+    Ok(PickedApp {
+        id,
+        name,
+        target_path,
+        lnk_path: path_str.to_string(),
+        kind: ext,
+    })
+}
+
+/// Opens the native Windows file picker filtered to `.exe` and `.lnk` without dereferencing shortcuts.
+fn open_app_file_dialog(own_hwnd: Option<isize>) -> Result<Option<PickedApp>, String> {
+    const ERROR_CANCELLED_HR: HRESULT = HRESULT::from_win32(1223);
+    let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+
+    let chosen: Result<Option<String>, String> = (|| {
+        let dialog: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| e.to_string())?;
+
+        unsafe {
+            let mut opts = dialog.GetOptions().map_err(|e| e.to_string())?;
+            opts |= FOS_FILEMUSTEXIST
+                | FOS_PATHMUSTEXIST
+                | FOS_NOCHANGEDIR
+                | FOS_NODEREFERENCELINKS;
+            dialog.SetOptions(opts).map_err(|e| e.to_string())?;
+
+            let filters = [
+                COMDLG_FILTERSPEC {
+                    pszName: w!("Apps (*.exe; *.lnk)"),
+                    pszSpec: w!("*.exe;*.lnk"),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("Programs (*.exe)"),
+                    pszSpec: w!("*.exe"),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: w!("Shortcuts (*.lnk)"),
+                    pszSpec: w!("*.lnk"),
+                },
+            ];
+            dialog.SetFileTypes(&filters).map_err(|e| e.to_string())?;
+            dialog.SetFileTypeIndex(1).map_err(|e| e.to_string())?;
+
+            let owner = own_hwnd.map(|h| HWND(h as *mut _));
+            if let Err(err) = dialog.Show(owner) {
+                if err.code() == ERROR_CANCELLED_HR {
+                    return Ok(None);
+                }
+                return Err(err.to_string());
+            }
+
+            let item = dialog.GetResult().map_err(|e| e.to_string())?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e| e.to_string())?;
+            let path_str = pwstr.to_string().map_err(|e| e.to_string());
+            CoTaskMemFree(Some(pwstr.0.cast()));
+            Ok(Some(path_str?))
+        }
+    })();
+
+    if com_initialized {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+
+    match chosen? {
+        Some(path_str) => inspect_picked_file(&path_str).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Opens a native file picker for adding a portable `.exe` or `.lnk` app.
+/// Temporarily suspends the notch's always-on-top polling so the dialog never opens behind it.
+#[tauri::command]
+pub async fn pick_app_file(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<PickedApp>, String> {
+    if let Some(display) = app.try_state::<DisplayState>() {
+        display.set_dialog_open(true);
+    }
+    let _ = window.set_always_on_top(false);
+    let own_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+
+    let res = tauri::async_runtime::spawn_blocking(move || open_app_file_dialog(own_hwnd))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Some(display) = app.try_state::<DisplayState>() {
+        display.set_dialog_open(false);
+    }
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
+    if let Some(hit) = app.try_state::<HitState>() {
+        hit.refresh();
+    }
+
+    res
 }
 
 /// Returns the modification time of a `.lnk` file in seconds since UNIX epoch.
@@ -573,11 +796,7 @@ pub async fn get_app_icon(
     state: State<'_, AppsState>,
 ) -> Result<Option<String>, String> {
     // 1. Fast path: check in-memory cache
-    let entry = {
-        let apps = state.apps.lock().unwrap();
-        apps.iter().find(|a| a.id == id).cloned()
-    };
-    let Some(entry) = entry else {
+    let Some(entry) = find_app_entry(&state, &id) else {
         return Ok(None);
     };
 
