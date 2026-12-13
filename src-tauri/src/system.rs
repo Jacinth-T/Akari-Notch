@@ -2,11 +2,14 @@
 //! Polled ~1×/s while shown (Hardware tool open, gaming mode); in the background every
 //! 3 s with CPU and RAM only (`full = false`).
 //!
-//! - GPU load: performance counter "GPU Engine(*engtype_3D)", the same value as
-//!   Task Manager, vendor-independent (NVIDIA, AMD, Intel).
-//! - VRAM: "GPU Adapter Memory(*)\Dedicated Usage" + total size from DXGI.
+//! - GPU load: performance counter "GPU Engine(*)", filtered to the selected
+//!   adapter's LUID, summed per engine across processes, clamped to 100%, max
+//!   across all engines (matching Task Manager).
+//! - VRAM: "GPU Adapter Memory(*)\Dedicated Usage" filtered to that LUID + total
+//!   dedicated VRAM from DXGI.
 //! - Ping: ICMP echo to 1.1.1.1 on its own thread (every 2 s, only while polled).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -16,6 +19,7 @@ use serde::Serialize;
 use sysinfo::System;
 use tauri::State;
 use windows::core::w;
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
 use windows::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
 use windows::Win32::System::Performance::{
@@ -47,11 +51,12 @@ struct Ping {
     wanted_at: Mutex<Instant>,
 }
 
-/// PDH query for GPU load and VRAM.
+/// PDH query for GPU load and VRAM, scoped to the displayed adapter's LUID when available.
 struct Gpu {
     query: PDH_HQUERY,
     util: PDH_HCOUNTER,
     mem: PDH_HCOUNTER,
+    luid: Option<(u32, u32)>,
 }
 
 // PDH handles are pointers; only touch them under the mutex.
@@ -59,10 +64,13 @@ unsafe impl Send for Gpu {}
 
 impl Default for SystemState {
     fn default() -> Self {
-        let (gpu_name, gpu_total) = adapter().unzip();
+        let (gpu_name, gpu_total, gpu_luid) = match adapter() {
+            Some((name, vram, luid)) => (Some(name), vram, Some((luid.HighPart as u32, luid.LowPart))),
+            None => (None, 0, None),
+        };
         let ping = Arc::new(Ping { ms: AtomicU64::new(NO_PING), wanted_at: Mutex::new(Instant::now() - PING_IDLE) });
         spawn_ping(ping.clone());
-        Self(Mutex::new(Probe { sys: System::new(), gpu: Gpu::open(), gpu_name, gpu_total: gpu_total.flatten().unwrap_or(0), ping }))
+        Self(Mutex::new(Probe { sys: System::new(), gpu: Gpu::open(gpu_luid), gpu_name, gpu_total, ping }))
     }
 }
 
@@ -112,7 +120,7 @@ pub fn system_stats(full: bool, state: State<'_, SystemState>) -> Stats {
 }
 
 impl Gpu {
-    fn open() -> Option<Self> {
+    fn open(luid: Option<(u32, u32)>) -> Option<Self> {
         unsafe {
             let mut query = PDH_HQUERY::default();
             if PdhOpenQueryW(None, 0, &mut query) != 0 {
@@ -120,13 +128,13 @@ impl Gpu {
             }
             let mut util = PDH_HCOUNTER::default();
             let mut mem = PDH_HCOUNTER::default();
-            if PdhAddEnglishCounterW(query, w!("\\GPU Engine(*engtype_3D)\\Utilization Percentage"), 0, &mut util) != 0 {
+            if PdhAddEnglishCounterW(query, w!("\\GPU Engine(*)\\Utilization Percentage"), 0, &mut util) != 0 {
                 return None;
             }
             let _ = PdhAddEnglishCounterW(query, w!("\\GPU Adapter Memory(*)\\Dedicated Usage"), 0, &mut mem);
             // Load is a rate and needs two samples; this is the first.
             PdhCollectQueryData(query);
-            Some(Self { query, util, mem })
+            Some(Self { query, util, mem, luid })
         }
     }
 
@@ -137,14 +145,13 @@ impl Gpu {
                 return (None, 0);
             }
         }
-        // One instance per process: sum them up (like Task Manager), capped at 100.
-        let util = sum_counter(self.util).map(|v| v.min(100.0));
-        let mem = sum_counter(self.mem).unwrap_or(0.0) as u64;
+        let util = read_counter(self.util).map(|items| aggregate_util(&items, self.luid));
+        let mem = read_counter(self.mem).map(|items| aggregate_mem(&items, self.luid)).unwrap_or(0);
         (util, mem)
     }
 }
 
-fn sum_counter(counter: PDH_HCOUNTER) -> Option<f64> {
+fn read_counter(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
     unsafe {
         let (mut size, mut count) = (0u32, 0u32);
         PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None);
@@ -158,15 +165,102 @@ fn sum_counter(counter: PDH_HCOUNTER) -> Option<f64> {
             return None;
         }
         let slice = std::slice::from_raw_parts(items, count as usize);
-        Some(slice.iter().filter(|i| i.FmtValue.CStatus == 0).map(|i| i.FmtValue.Anonymous.doubleValue).sum())
+        let out = slice
+            .iter()
+            .filter(|i| i.FmtValue.CStatus == 0 && !i.szName.is_null())
+            .filter_map(|i| {
+                let v = i.FmtValue.Anonymous.doubleValue;
+                v.is_finite().then(|| (String::from_utf16_lossy(i.szName.as_wide()), v))
+            })
+            .collect();
+        Some(out)
     }
 }
 
-/// Name and VRAM of the strongest real GPU (most dedicated VRAM).
-fn adapter() -> Option<(String, Option<u64>)> {
+/// Extracts `(high, low)` from a PDH instance name containing `luid_0x<hex>_0x<hex>`.
+/// Windows `LUID` places `HighPart` first and `LowPart` second.
+fn parse_luid(name: &str) -> Option<(u32, u32)> {
+    let rest = if let Some(r) = name.strip_prefix("luid_0x").or_else(|| name.strip_prefix("luid_0X")) {
+        r
+    } else if let Some(i) = name.find("_luid_0x").or_else(|| name.find("_luid_0X")) {
+        &name[i + "_luid_0x".len()..]
+    } else {
+        return None;
+    };
+    let mut parts = rest.split('_');
+    let high_hex = parts.next()?;
+    if high_hex.is_empty() {
+        return None;
+    }
+    let high = u32::from_str_radix(high_hex, 16).ok()?;
+    let low_str = parts.next()?;
+    let low_hex = low_str.strip_prefix("0x").or_else(|| low_str.strip_prefix("0X"))?;
+    if low_hex.is_empty() {
+        return None;
+    }
+    let low = u32::from_str_radix(low_hex, 16).ok()?;
+    Some((high, low))
+}
+
+/// Extracts the `eng_N_engtype_X` suffix used to group GPU Engine instances by engine.
+fn engine_key(name: &str) -> &str {
+    if name.starts_with("eng_") {
+        name
+    } else if let Some(i) = name.find("_eng_") {
+        &name[i + 1..]
+    } else {
+        name
+    }
+}
+
+/// Computes GPU utilization for `target_luid` by summing across processes per engine,
+/// clamping each engine to 100%, and taking the busiest engine. Falls back to summing
+/// `engtype_3D` instances across all adapters if no instance matches `target_luid`.
+fn aggregate_util(items: &[(String, f64)], target_luid: Option<(u32, u32)>) -> f64 {
+    if let Some(target) = target_luid {
+        let mut engines: HashMap<&str, f64> = HashMap::new();
+        for (name, v) in items {
+            if !v.is_finite() || parse_luid(name) != Some(target) {
+                continue;
+            }
+            *engines.entry(engine_key(name)).or_insert(0.0) += v.max(0.0);
+        }
+        if !engines.is_empty() {
+            return engines.into_values().map(|v| v.clamp(0.0, 100.0)).fold(0.0_f64, f64::max);
+        }
+    }
+    items
+        .iter()
+        .filter(|(n, v)| v.is_finite() && n.ends_with("engtype_3D"))
+        .map(|(_, v)| v.max(0.0))
+        .sum::<f64>()
+        .min(100.0)
+}
+
+/// Sums dedicated VRAM usage for `target_luid`, falling back to summing all adapters
+/// if no instance matches `target_luid`.
+fn aggregate_mem(items: &[(String, f64)], target_luid: Option<(u32, u32)>) -> u64 {
+    if let Some(target) = target_luid {
+        let mut matched = false;
+        let mut sum = 0.0_f64;
+        for (name, v) in items {
+            if v.is_finite() && parse_luid(name) == Some(target) {
+                matched = true;
+                sum += v.max(0.0);
+            }
+        }
+        if matched {
+            return sum as u64;
+        }
+    }
+    items.iter().filter(|(_, v)| v.is_finite()).map(|(_, v)| v.max(0.0)).sum::<f64>() as u64
+}
+
+/// Name, dedicated VRAM, and LUID of the strongest real GPU (most dedicated VRAM).
+fn adapter() -> Option<(String, u64, LUID)> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut best: Option<(String, u64)> = None;
+        let mut best: Option<(String, u64, LUID)> = None;
         for i in 0.. {
             let Ok(adapter) = factory.EnumAdapters1(i) else { break };
             let Ok(desc) = adapter.GetDesc1() else { continue };
@@ -174,12 +268,12 @@ fn adapter() -> Option<(String, Option<u64>)> {
                 continue;
             }
             let vram = desc.DedicatedVideoMemory as u64;
-            if best.as_ref().is_none_or(|(_, b)| vram > *b) {
+            if best.as_ref().is_none_or(|(_, b, _)| vram > *b) {
                 let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-                best = Some((clean_name(&String::from_utf16_lossy(&desc.Description[..len])), vram));
+                best = Some((clean_name(&String::from_utf16_lossy(&desc.Description[..len])), vram, desc.AdapterLuid));
             }
         }
-        best.map(|(name, vram)| (name, Some(vram)))
+        best
     }
 }
 
@@ -224,4 +318,72 @@ fn spawn_ping(ping: Arc<Ping>) {
             let _ = IcmpCloseHandle(handle);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pdh_luid_high_and_low() {
+        assert_eq!(parse_luid("pid_1234_luid_0x00000000_0x000123AB_phys_0_eng_0_engtype_3D"), Some((0, 0x000123AB)));
+        assert_eq!(parse_luid("luid_0x00000001_0xdeadbeef_phys_0"), Some((1, 0xDEADBEEF)));
+        assert_eq!(parse_luid("luid_0xFFFFFFFF_0x1"), Some((u32::MAX, 1)));
+        assert_eq!(parse_luid("pid_1234_phys_0_eng_0_engtype_3D"), None);
+        assert_eq!(parse_luid("luid_0x_0x1234"), None);
+        assert_eq!(parse_luid("luid_0x1234_0x"), None);
+    }
+
+    #[test]
+    fn util_filters_by_luid_sums_per_engine_clamps_and_takes_max() {
+        let nvidia = (0, 0x2000);
+        let items = vec![
+            // Intel (ignored when Nvidia matches)
+            ("pid_100_luid_0x00000000_0x00001000_phys_0_eng_0_engtype_3D".to_string(), 16.0),
+            ("pid_101_luid_0x00000000_0x00001000_phys_0_eng_1_engtype_VideoDecode".to_string(), 90.0),
+            // Nvidia: two processes on 3D (sum = 19%), two on VideoDecode (sum = 42%), one on Copy (12%)
+            ("pid_200_luid_0x00000000_0x00002000_phys_0_eng_0_engtype_3D".to_string(), 11.0),
+            ("pid_201_luid_0x00000000_0x00002000_phys_0_eng_0_engtype_3D".to_string(), 8.0),
+            ("pid_202_luid_0x00000000_0x00002000_phys_0_eng_2_engtype_VideoDecode".to_string(), 25.0),
+            ("pid_203_luid_0x00000000_0x00002000_phys_0_eng_2_engtype_VideoDecode".to_string(), 17.0),
+            ("pid_204_luid_0x00000000_0x00002000_phys_0_eng_1_engtype_Copy".to_string(), 12.0),
+        ];
+        assert_eq!(aggregate_util(&items, Some(nvidia)), 42.0);
+    }
+
+    #[test]
+    fn util_clamps_each_engine_to_100_and_ignores_nan() {
+        let gpu = (0, 0x2000);
+        let items = vec![
+            ("pid_1_luid_0x0_0x2000_phys_0_eng_0_engtype_3D".to_string(), 75.0),
+            ("pid_2_luid_0x0_0x2000_phys_0_eng_0_engtype_3D".to_string(), 60.0),
+            ("pid_3_luid_0x0_0x2000_phys_0_eng_1_engtype_Copy".to_string(), f64::NAN),
+        ];
+        assert_eq!(aggregate_util(&items, Some(gpu)), 100.0);
+    }
+
+    #[test]
+    fn util_falls_back_to_3d_sum_when_no_luid_matches() {
+        let missing = (0, 0x9999);
+        let items = vec![
+            ("pid_1_luid_0x0_0x1000_phys_0_eng_0_engtype_3D".to_string(), 16.0),
+            ("pid_2_luid_0x0_0x2000_phys_0_eng_0_engtype_3D".to_string(), 19.0),
+            ("pid_3_luid_0x0_0x2000_phys_0_eng_1_engtype_Copy".to_string(), 50.0),
+            ("unparseable_engtype_3D".to_string(), f64::NAN),
+        ];
+        assert_eq!(aggregate_util(&items, Some(missing)), 35.0);
+        assert_eq!(aggregate_util(&items, None), 35.0);
+    }
+
+    #[test]
+    fn mem_filters_by_luid_and_falls_back_when_no_match() {
+        let nvidia = (0, 0x2000);
+        let items = vec![
+            ("luid_0x00000000_0x00001000_phys_0".to_string(), 300_000_000.0),
+            ("luid_0x00000000_0x00002000_phys_0".to_string(), 800_000_000.0),
+        ];
+        assert_eq!(aggregate_mem(&items, Some(nvidia)), 800_000_000);
+        assert_eq!(aggregate_mem(&items, Some((0, 0x9999))), 1_100_000_000);
+        assert_eq!(aggregate_mem(&items, None), 1_100_000_000);
+    }
 }
