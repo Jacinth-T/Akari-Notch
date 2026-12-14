@@ -198,6 +198,24 @@ export function removeLaunchpadEntry(id: string) {
   unavailableLaunchpadIds.set((prev) => prev.filter((u) => u !== id));
 }
 
+export function reorderLaunchpadEntries(orderedIds: string[]) {
+  launchpadEntries.set((prev) => {
+    const byId = new Map(prev.map((entry) => [entry.id, entry]));
+    const next: LaunchpadEntry[] = [];
+    for (const id of orderedIds) {
+      const entry = byId.get(id);
+      if (entry) {
+        next.push(entry);
+        byId.delete(id);
+      }
+    }
+    for (const remaining of byId.values()) {
+      next.push(remaining);
+    }
+    return next;
+  });
+}
+
 export async function launchLaunchpadEntry(entry: LaunchpadEntry): Promise<void> {
   if (!isNative) return;
   try {

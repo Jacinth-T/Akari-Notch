@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { DotsNine, FolderOpen, ImageSquare, PencilSimple, Plus, ShieldCheck, Trash, X, type Icon } from "@phosphor-icons/react";
-import { popover } from "../../design/motion";
+import { popover, springs } from "../../design/motion";
 import { t } from "../../i18n";
 import { HeaderActions, HeaderButton } from "../../notch/header";
-import { dismissNotch } from "../../notch/useNotchState";
+import { dismissNotch, holdOpen } from "../../notch/useNotchState";
 import { Button, Empty } from "../../ui/controls";
 import { requestAppIcons, useAppIcon } from "../apps/icons";
 import { appsStore, fetchApps, rankAppMatches, scoreApp, useApps, type AppEntry } from "../apps/store";
@@ -22,6 +22,7 @@ import {
   pickLaunchpadIcon,
   pickLaunchpadTarget,
   removeLaunchpadEntry,
+  reorderLaunchpadEntries,
   unavailableLaunchpadIds,
   updateLaunchpadEntry,
   type LaunchpadEntry,
@@ -33,6 +34,128 @@ const SUGGESTION_ROW_H = 30;
 const TILE_ICON_SIZE = 56;
 const TILE_ICON_RADIUS = Math.round(TILE_ICON_SIZE * 0.22);
 const TILE_LETTER_FONT_SIZE = Math.round(TILE_ICON_SIZE * 0.24);
+const GRID_COLS = 5;
+const DRAG_THRESHOLD = 6;
+const AUTOSCROLL_EDGE = 28;
+const AUTOSCROLL_SPEED = 0.32;
+
+interface GridGeometry {
+  count: number;
+  colX: number[];
+  rowY: number[];
+  scrollerLeft: number;
+  scrollerTop: number;
+  scrollerRight: number;
+  scrollerBottom: number;
+}
+
+interface ActiveDragState {
+  id: string;
+  draftIds: string[];
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+interface DragSession {
+  id: string;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  active: boolean;
+  holdActive: boolean;
+  originalIds: string[];
+  draftIds: string[];
+  startRect: { left: number; top: number; width: number; height: number } | null;
+  geom: GridGeometry | null;
+  captureEl: HTMLElement | null;
+  rafId: number | null;
+  lastFrameTime: number;
+}
+
+function measureGridGeometry(
+  scroller: HTMLElement,
+  orderedIds: string[],
+  tileEls: Map<string, HTMLElement>,
+): GridGeometry | null {
+  const count = orderedIds.length;
+  if (count === 0) return null;
+
+  const scrollerRect = scroller.getBoundingClientRect();
+  const scrollLeft = scroller.scrollLeft;
+  const scrollTop = scroller.scrollTop;
+
+  const colX: number[] = [];
+  const rowSums: number[] = [];
+  const rowCounts: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const el = tileEls.get(orderedIds[i]);
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    const cx = r.left - scrollerRect.left + scrollLeft + r.width / 2;
+    const cy = r.top - scrollerRect.top + scrollTop + r.height / 2;
+    const row = Math.floor(i / GRID_COLS);
+    const col = i % GRID_COLS;
+    if (row === 0) colX[col] = cx;
+    rowSums[row] = (rowSums[row] ?? 0) + cy;
+    rowCounts[row] = (rowCounts[row] ?? 0) + 1;
+  }
+
+  if (colX.length === 0) return null;
+  if (colX.length >= 2 && colX.length < GRID_COLS) {
+    const step = colX[1] - colX[0];
+    for (let c = colX.length; c < GRID_COLS; c++) {
+      colX[c] = colX[0] + c * step;
+    }
+  }
+
+  const rowY = rowSums.map((sum, r) => sum / (rowCounts[r] || 1));
+  return {
+    count,
+    colX,
+    rowY,
+    scrollerLeft: scrollerRect.left,
+    scrollerTop: scrollerRect.top,
+    scrollerRight: scrollerRect.right,
+    scrollerBottom: scrollerRect.bottom,
+  };
+}
+
+function findTargetSlot(geom: GridGeometry, scroller: HTMLElement, clientX: number, clientY: number): number {
+  const px = clientX - geom.scrollerLeft + scroller.scrollLeft;
+  const py = clientY - geom.scrollerTop + scroller.scrollTop;
+  let bestRow = 0;
+  let bestCol = 0;
+  let bestDist = Infinity;
+
+  for (let r = 0; r < geom.rowY.length; r++) {
+    const dy = py - geom.rowY[r];
+    for (let c = 0; c < geom.colX.length; c++) {
+      const dx = px - geom.colX[c];
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDist) {
+        bestDist = d2;
+        bestRow = r;
+        bestCol = c;
+      }
+    }
+  }
+
+  return Math.min(geom.count - 1, bestRow * GRID_COLS + bestCol);
+}
+
+function moveIdToSlot(ids: string[], id: string, slot: number): string[] {
+  const from = ids.indexOf(id);
+  if (from === -1 || from === slot) return ids;
+  const next = [...ids];
+  next.splice(from, 1);
+  next.splice(slot, 0, id);
+  return next;
+}
 
 interface MenuPos {
   left: number;
@@ -64,9 +187,201 @@ export function LaunchpadView() {
   const [formMode, setFormMode] = useState<FormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const tileRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const justDraggedRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const unavailableSet = useMemo(() => new Set(unavailableIds), [unavailableIds]);
+
+  const displayedEntries = useMemo(() => {
+    if (!dragState) return entries;
+    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    return dragState.draftIds
+      .map((id) => byId.get(id))
+      .filter((entry): entry is LaunchpadEntry => !!entry);
+  }, [entries, dragState]);
+
+  const draggedEntry = useMemo(
+    () => (dragState ? entries.find((entry) => entry.id === dragState.id) ?? null : null),
+    [entries, dragState],
+  );
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const updateDragFromPointer = useCallback((session: DragSession, clientX: number, clientY: number) => {
+    const scroller = scrollerRef.current;
+    if (!scroller || !session.geom || !session.startRect) return;
+    const slot = findTargetSlot(session.geom, scroller, clientX, clientY);
+    session.draftIds = moveIdToSlot(session.draftIds, session.id, slot);
+    setDragState({
+      id: session.id,
+      draftIds: session.draftIds,
+      left: session.startRect.left + (clientX - session.startX),
+      top: session.startRect.top + (clientY - session.startY),
+      width: session.startRect.width,
+      height: session.startRect.height,
+    });
+  }, []);
+
+  const startTileDragArm = (entry: LaunchpadEntry, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || contextMenu || formMode || dragSessionRef.current) return;
+
+    const captureEl = e.currentTarget;
+    const session: DragSession = {
+      id: entry.id,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      active: false,
+      holdActive: false,
+      originalIds: entries.map((item) => item.id),
+      draftIds: entries.map((item) => item.id),
+      startRect: null,
+      geom: null,
+      captureEl,
+      rafId: null,
+      lastFrameTime: 0,
+    };
+    dragSessionRef.current = session;
+
+    const stepAutoscroll = (now: number) => {
+      const s = dragSessionRef.current;
+      const scroller = scrollerRef.current;
+      if (!s || !s.active || !scroller) return;
+
+      const dt = s.lastFrameTime ? Math.min(50, now - s.lastFrameTime) : 16;
+      s.lastFrameTime = now;
+
+      const r = scroller.getBoundingClientRect();
+      let delta = 0;
+      if (s.lastX >= r.left - 32 && s.lastX <= r.right + 32) {
+        if (s.lastY < r.top + AUTOSCROLL_EDGE && s.lastY >= r.top - 48) {
+          const ratio = Math.min(1, (r.top + AUTOSCROLL_EDGE - s.lastY) / AUTOSCROLL_EDGE);
+          delta = -dt * AUTOSCROLL_SPEED * ratio;
+        } else if (s.lastY > r.bottom - AUTOSCROLL_EDGE && s.lastY <= r.bottom + 48) {
+          const ratio = Math.min(1, (s.lastY - (r.bottom - AUTOSCROLL_EDGE)) / AUTOSCROLL_EDGE);
+          delta = dt * AUTOSCROLL_SPEED * ratio;
+        }
+      }
+
+      if (delta !== 0) {
+        const prev = scroller.scrollTop;
+        scroller.scrollTop += delta;
+        if (scroller.scrollTop !== prev) {
+          updateDragFromPointer(s, s.lastX, s.lastY);
+        }
+      }
+
+      s.rafId = window.requestAnimationFrame(stepAutoscroll);
+    };
+
+    const finish = (commit: boolean) => {
+      const s = dragSessionRef.current;
+      if (!s) return;
+      dragSessionRef.current = null;
+      dragCleanupRef.current = null;
+
+      if (s.rafId !== null) {
+        window.cancelAnimationFrame(s.rafId);
+        s.rafId = null;
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown, true);
+
+      try {
+        if (s.captureEl?.hasPointerCapture(s.pointerId)) {
+          s.captureEl.releasePointerCapture(s.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (s.active) {
+        justDraggedRef.current = true;
+        window.setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 0);
+        setDragState(null);
+        if (commit && s.draftIds.some((id, idx) => id !== s.originalIds[idx])) {
+          reorderLaunchpadEntries(s.draftIds);
+        }
+      }
+
+      if (s.holdActive) {
+        holdOpen(false);
+      }
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const s = dragSessionRef.current;
+      if (!s || ev.pointerId !== s.pointerId) return;
+      s.lastX = ev.clientX;
+      s.lastY = ev.clientY;
+
+      if (!s.active) {
+        if (Math.hypot(ev.clientX - s.startX, ev.clientY - s.startY) <= DRAG_THRESHOLD) return;
+        const scroller = scrollerRef.current;
+        if (!scroller) return;
+        const geom = measureGridGeometry(scroller, s.originalIds, tileRefs.current);
+        if (!geom) return;
+        const rect = s.captureEl?.getBoundingClientRect();
+        if (!rect) return;
+
+        s.active = true;
+        s.holdActive = true;
+        s.geom = geom;
+        s.startRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        holdOpen(true);
+        try {
+          s.captureEl?.setPointerCapture(s.pointerId);
+        } catch {
+          // ignore
+        }
+        s.lastFrameTime = performance.now();
+        s.rafId = window.requestAnimationFrame(stepAutoscroll);
+      }
+
+      updateDragFromPointer(s, ev.clientX, ev.clientY);
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      const s = dragSessionRef.current;
+      if (!s || ev.pointerId !== s.pointerId) return;
+      finish(true);
+    };
+
+    const onCancel = (ev: PointerEvent) => {
+      const s = dragSessionRef.current;
+      if (!s || ev.pointerId !== s.pointerId) return;
+      finish(false);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const s = dragSessionRef.current;
+      if (!s || !s.active || ev.key !== "Escape") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(false);
+    };
+
+    dragCleanupRef.current = () => finish(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown, true);
+  };
 
   useEffect(() => {
     if (!notice) return;
@@ -82,6 +397,7 @@ export function LaunchpadView() {
   }, [quotaExceeded]);
 
   const handleLaunch = async (entry: LaunchpadEntry) => {
+    if (justDraggedRef.current) return;
     setContextMenu(null);
     try {
       if (document.activeElement instanceof HTMLElement) {
@@ -123,6 +439,7 @@ export function LaunchpadView() {
   const handleEmptyContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (dragSessionRef.current?.active) return;
     setContextMenu({ entry: null, x: e.clientX, y: e.clientY });
   };
 
@@ -173,24 +490,61 @@ export function LaunchpadView() {
           }
         />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2 [scrollbar-width:none]">
-          <div className="grid grid-cols-5 gap-x-2.5 gap-y-3">
-            {entries.map((entry) => (
-              <LaunchpadTile
-                key={entry.id}
-                entry={entry}
-                unavailable={unavailableSet.has(entry.id)}
-                onClick={() => void handleLaunch(entry)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setContextMenu({ entry, x: e.clientX, y: e.clientY });
-                }}
-              />
-            ))}
+        <div
+          ref={scrollerRef}
+          className="min-h-0 flex-1 overflow-y-auto pt-1 pb-2 [scrollbar-width:none]"
+        >
+          <div data-no-drag="" className="grid grid-cols-5 gap-x-2.5 gap-y-3">
+            {displayedEntries.map((entry) => {
+              const isDragged = dragState?.id === entry.id;
+              return (
+                <motion.div
+                  key={entry.id}
+                  ref={(el) => {
+                    if (el) tileRefs.current.set(entry.id, el);
+                    else tileRefs.current.delete(entry.id);
+                  }}
+                  layout="position"
+                  transition={springs.snappy}
+                >
+                  <LaunchpadTile
+                    entry={entry}
+                    unavailable={unavailableSet.has(entry.id)}
+                    hidden={isDragged}
+                    onClick={() => void handleLaunch(entry)}
+                    onPointerDown={(e) => startTileDragArm(entry, e)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (dragSessionRef.current?.active) return;
+                      setContextMenu({ entry, x: e.clientX, y: e.clientY });
+                    }}
+                  />
+                </motion.div>
+              );
+            })}
           </div>
         </div>
       )}
+
+      {dragState &&
+        draggedEntry &&
+        createPortal(
+          <div
+            className="pointer-events-none fixed z-[60]"
+            style={{
+              left: dragState.left,
+              top: dragState.top,
+              width: dragState.width,
+              height: dragState.height,
+            }}
+          >
+            <div className="scale-[1.06] rounded-[12px] bg-elevated/90 shadow-[0_10px_28px_rgb(0_0_0/0.6)] ring-1 ring-separator">
+              <LaunchpadTileContent entry={draggedEntry} unavailable={unavailableSet.has(draggedEntry.id)} />
+            </div>
+          </div>,
+          rootRef.current?.closest("[data-notch-hit]") ?? document.body,
+        )}
 
       {contextMenu && (
         <LaunchpadContextMenu
@@ -215,13 +569,40 @@ export function LaunchpadView() {
 function LaunchpadTile({
   entry,
   unavailable,
+  hidden,
   onClick,
+  onPointerDown,
   onContextMenu,
 }: {
   entry: LaunchpadEntry;
   unavailable: boolean;
+  hidden?: boolean;
   onClick: () => void;
+  onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => void;
   onContextMenu: (e: React.MouseEvent) => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+      onContextMenu={onContextMenu}
+      title={entry.title}
+      className={`pressable group w-full touch-none rounded-[12px] transition-colors hover:bg-fill-1 ${
+        hidden ? "opacity-0" : ""
+      }`}
+    >
+      <LaunchpadTileContent entry={entry} unavailable={unavailable} />
+    </button>
+  );
+}
+
+function LaunchpadTileContent({
+  entry,
+  unavailable,
+}: {
+  entry: LaunchpadEntry;
+  unavailable: boolean;
 }) {
   const [imgError, setImgError] = useState(false);
 
@@ -233,12 +614,8 @@ function LaunchpadTile({
   const showIcon = !!entry.icon && !imgError;
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onContextMenu={onContextMenu}
-      title={entry.title}
-      className={`pressable group flex flex-col items-center gap-1.5 rounded-[12px] px-1 py-1.5 text-center transition-colors hover:bg-fill-1 ${
+    <div
+      className={`flex flex-col items-center gap-1.5 px-1 py-1.5 text-center ${
         unavailable ? "opacity-50" : ""
       }`}
     >
@@ -276,7 +653,7 @@ function LaunchpadTile({
       <span className="line-clamp-2 w-full break-words text-caption leading-[16px] text-label-2 select-none group-hover:text-label">
         {entry.title}
       </span>
-    </button>
+    </div>
   );
 }
 
