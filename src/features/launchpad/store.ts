@@ -88,11 +88,17 @@ function normalizeTargetKey(target: string, kind: LaunchpadKind): string {
   return trimmed.replace(/^\\\\\?\\/, "").replace(/\//g, "\\").toLowerCase();
 }
 
-export function isDuplicateLaunchpadEntry(title: string, target: string, kind: LaunchpadKind): boolean {
+export function isDuplicateLaunchpadEntry(
+  title: string,
+  target: string,
+  kind: LaunchpadKind,
+  excludeId?: string,
+): boolean {
   const normTitle = title.trim().toLowerCase();
   const normTarget = normalizeTargetKey(target, kind);
   return launchpadEntries.get().some(
     (entry) =>
+      entry.id !== excludeId &&
       entry.title.trim().toLowerCase() === normTitle &&
       normalizeTargetKey(entry.target, entry.kind) === normTarget,
   );
@@ -161,6 +167,32 @@ export function addLaunchpadEntry(input: Omit<LaunchpadEntry, "id" | "createdAt"
   return entry;
 }
 
+export function updateLaunchpadEntry(
+  id: string,
+  input: Omit<LaunchpadEntry, "id" | "createdAt">,
+): LaunchpadEntry | null {
+  persistWarning.set(false);
+  let updated: LaunchpadEntry | null = null;
+  launchpadEntries.set((prev) =>
+    prev.map((entry) => {
+      if (entry.id !== id) return entry;
+      updated = {
+        id: entry.id,
+        createdAt: entry.createdAt,
+        title: input.title,
+        target: input.target,
+        kind: input.kind,
+        icon: input.icon,
+        ...(input.sourceAppId ? { sourceAppId: input.sourceAppId } : {}),
+        ...(input.group ? { group: input.group } : {}),
+      };
+      return updated;
+    }),
+  );
+  unavailableLaunchpadIds.set((prev) => prev.filter((u) => u !== id));
+  return updated;
+}
+
 export function removeLaunchpadEntry(id: string) {
   launchpadEntries.set((prev) => prev.filter((e) => e.id !== id));
   unavailableLaunchpadIds.set((prev) => prev.filter((u) => u !== id));
@@ -176,5 +208,41 @@ export async function launchLaunchpadEntry(entry: LaunchpadEntry): Promise<void>
       unavailableLaunchpadIds.set((prev) => (prev.includes(entry.id) ? prev : [...prev, entry.id]));
     }
     throw err;
+  }
+}
+
+export async function launchLaunchpadEntryAdmin(entry: LaunchpadEntry): Promise<boolean> {
+  if (entry.kind === "url") throw "unsupported";
+  if (!isNative) return true;
+
+  holdOpen(true);
+  let launched = false;
+  try {
+    launched = await invoke<boolean>("launch_target_admin", {
+      target: entry.target,
+      kind: entry.kind,
+    });
+    if (launched) {
+      unavailableLaunchpadIds.set((prev) => prev.filter((u) => u !== entry.id));
+    }
+    return launched;
+  } catch (err) {
+    if (err === "missing") {
+      unavailableLaunchpadIds.set((prev) => (prev.includes(entry.id) ? prev : [...prev, entry.id]));
+    }
+    throw err;
+  } finally {
+    if (!launched) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (!document.hasFocus()) {
+        try {
+          await invoke("keyboard_focus", { focus: true });
+        } catch {
+          // ignore
+        }
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+    }
+    holdOpen(false);
   }
 }

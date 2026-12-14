@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use windows::core::{w, Interface, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{HWND, SIZE};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
@@ -21,10 +21,11 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellItemImageFactory, IShellLinkW, ShellExecuteW, ShellLink,
-    SHCreateItemFromParsingName, SHGetFileInfoW, FOS_FILEMUSTEXIST, FOS_NOCHANGEDIR,
-    FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SIGDN_FILESYSPATH, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+    FileOpenDialog, IFileOpenDialog, IShellItemImageFactory, IShellLinkW, ShellExecuteExW,
+    ShellExecuteW, ShellLink, SHCreateItemFromParsingName, SHGetFileInfoW, FOS_FILEMUSTEXIST,
+    FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, SEE_MASK_FLAG_NO_UI,
+    SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SIGDN_FILESYSPATH,
+    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
@@ -393,6 +394,82 @@ pub fn launch_target(target: String, kind: String) -> Result<(), String> {
         }
         _ => Err("unsupported".to_string()),
     }
+}
+
+/// Launches an existing `.exe` or `.lnk` target elevated via `ShellExecuteExW` (`"runas"`).
+/// Returns `Ok(true)` if launched, `Ok(false)` if the user cancelled UAC (`ERROR_CANCELLED`).
+#[tauri::command]
+pub async fn launch_target_admin(
+    target: String,
+    kind: String,
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<bool, String> {
+    let trimmed = target.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("missing".to_string());
+    }
+    if kind != "exe" && kind != "lnk" {
+        return Err("unsupported".to_string());
+    }
+    let p = Path::new(&trimmed);
+    if !p.is_file() {
+        return Err("missing".to_string());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "exe" && ext != "lnk" {
+        return Err("unsupported".to_string());
+    }
+
+    if let Some(display) = app.try_state::<DisplayState>() {
+        display.set_dialog_open(true);
+    }
+    let _ = window.set_always_on_top(false);
+    let own_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        let wide_path: Vec<u16> = trimmed.encode_utf16().chain(Some(0)).collect();
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_FLAG_NO_UI,
+            hwnd: own_hwnd.map(|h| HWND(h as *mut _)).unwrap_or_default(),
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(wide_path.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        let exec_res = unsafe { ShellExecuteExW(&mut info) };
+        if com_initialized {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+        match exec_res {
+            Ok(()) => Ok(true),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(false),
+            Err(e) => Err(format!("Failed to launch '{}' as administrator: {}", trimmed, e)),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if let Some(display) = app.try_state::<DisplayState>() {
+        display.set_dialog_open(false);
+    }
+    let _ = window.set_always_on_top(true);
+    if !matches!(res, Ok(true)) {
+        let _ = window.set_focus();
+    }
+    if let Some(hit) = app.try_state::<HitState>() {
+        hit.refresh();
+    }
+
+    res
 }
 
 /// Validates whether a typed Launchpad target path points to an existing `.exe` or `.lnk` file.

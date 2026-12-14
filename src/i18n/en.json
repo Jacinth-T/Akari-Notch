@@ -505,5 +505,8 @@
  "Speicher voll – Eintrag konnte nicht dauerhaft gespeichert werden": "Storage full – entry could not be saved permanently",
  "Standard-Buchstabe": "Default letter",
  "Titel": "Title",
- "Ziel": "Target"
+ "Ziel": "Target",
+ "Als Administrator ausführen": "Run as Administrator",
+ "App bearbeiten": "Edit app",
+ "Neue App hinzufügen": "Add New App"
 }

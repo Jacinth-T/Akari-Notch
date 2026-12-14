@@ -155,6 +155,7 @@ pub fn run() {
             apps::check_added_apps,
             apps::pick_app_file,
             apps::launch_target,
+            apps::launch_target_admin,
             apps::check_launchpad_target,
             apps::pick_launchpad_target,
             apps::pick_launchpad_icon,

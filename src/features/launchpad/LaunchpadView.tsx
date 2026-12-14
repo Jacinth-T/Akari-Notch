@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { DotsNine, FolderOpen, ImageSquare, Plus, Trash, X } from "@phosphor-icons/react";
+import { DotsNine, FolderOpen, ImageSquare, PencilSimple, Plus, ShieldCheck, Trash, X, type Icon } from "@phosphor-icons/react";
 import { popover } from "../../design/motion";
 import { t } from "../../i18n";
 import { HeaderActions, HeaderButton } from "../../notch/header";
@@ -16,12 +16,14 @@ import {
   fetchPathIcon,
   isDuplicateLaunchpadEntry,
   launchLaunchpadEntry,
+  launchLaunchpadEntryAdmin,
   launchpadEntries,
   persistWarning,
   pickLaunchpadIcon,
   pickLaunchpadTarget,
   removeLaunchpadEntry,
   unavailableLaunchpadIds,
+  updateLaunchpadEntry,
   type LaunchpadEntry,
 } from "./store";
 
@@ -46,14 +48,22 @@ interface DropdownPos {
   maxHeight: number;
 }
 
+type FormMode = { mode: "add" } | { mode: "edit"; entry: LaunchpadEntry };
+
+interface ContextMenuState {
+  entry: LaunchpadEntry | null;
+  x: number;
+  y: number;
+}
+
 export function LaunchpadView() {
   const entries = launchpadEntries.use();
   const unavailableIds = unavailableLaunchpadIds.use();
   const quotaExceeded = persistWarning.use();
 
-  const [adding, setAdding] = useState(false);
+  const [formMode, setFormMode] = useState<FormMode | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ entryId: string; x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   const unavailableSet = useMemo(() => new Set(unavailableIds), [unavailableIds]);
@@ -84,11 +94,47 @@ export function LaunchpadView() {
     }
   };
 
+  const handleLaunchAdmin = async (entry: LaunchpadEntry) => {
+    setContextMenu(null);
+    if (entry.kind === "url") return;
+    try {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const launched = await launchLaunchpadEntryAdmin(entry);
+      if (launched) {
+        dismissNotch();
+      }
+    } catch (err) {
+      setNotice(err === "missing" ? t("Datei existiert nicht mehr") : t("App konnte nicht gestartet werden"));
+    }
+  };
+
+  const openAddForm = () => {
+    setContextMenu(null);
+    setFormMode({ mode: "add" });
+  };
+
+  const openEditForm = (entry: LaunchpadEntry) => {
+    setContextMenu(null);
+    setFormMode({ mode: "edit", entry });
+  };
+
+  const handleEmptyContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ entry: null, x: e.clientX, y: e.clientY });
+  };
+
   return (
-    <div ref={rootRef} className="flex h-full flex-col px-4 pt-1 pb-2">
-      {!adding && (
+    <div
+      ref={rootRef}
+      onContextMenu={!formMode ? handleEmptyContextMenu : undefined}
+      className="flex h-full flex-col px-4 pt-1 pb-2"
+    >
+      {!formMode && (
         <HeaderActions>
-          <HeaderButton label={t("App hinzufügen")} onClick={() => setAdding(true)}>
+          <HeaderButton label={t("App hinzufügen")} onClick={openAddForm}>
             <Plus size={14} weight="bold" />
           </HeaderButton>
         </HeaderActions>
@@ -108,10 +154,12 @@ export function LaunchpadView() {
         </div>
       )}
 
-      {adding ? (
-        <AddEntryForm
-          onCancel={() => setAdding(false)}
-          onAdded={() => setAdding(false)}
+      {formMode ? (
+        <EntryForm
+          key={formMode.mode === "edit" ? formMode.entry.id : "add"}
+          initialEntry={formMode.mode === "edit" ? formMode.entry : undefined}
+          onCancel={() => setFormMode(null)}
+          onSaved={() => setFormMode(null)}
         />
       ) : entries.length === 0 ? (
         <Empty
@@ -119,7 +167,7 @@ export function LaunchpadView() {
           title={t("Noch keine Apps im Launchpad")}
           text={t("Füge Programme, Verknüpfungen oder Weblinks als große Kacheln hinzu.")}
           action={
-            <Button primary icon={Plus} onClick={() => setAdding(true)}>
+            <Button primary icon={Plus} onClick={openAddForm}>
               {t("App hinzufügen")}
             </Button>
           }
@@ -136,7 +184,7 @@ export function LaunchpadView() {
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  setContextMenu({ entryId: entry.id, x: e.clientX, y: e.clientY });
+                  setContextMenu({ entry, x: e.clientX, y: e.clientY });
                 }}
               />
             ))}
@@ -145,13 +193,17 @@ export function LaunchpadView() {
       )}
 
       {contextMenu && (
-        <TileContextMenu
+        <LaunchpadContextMenu
           anchor={rootRef.current}
+          entry={contextMenu.entry}
           x={contextMenu.x}
           y={contextMenu.y}
           onClose={() => setContextMenu(null)}
+          onEdit={() => contextMenu.entry && openEditForm(contextMenu.entry)}
+          onRunAdmin={() => contextMenu.entry && void handleLaunchAdmin(contextMenu.entry)}
+          onAddNew={openAddForm}
           onDelete={() => {
-            removeLaunchpadEntry(contextMenu.entryId);
+            if (contextMenu.entry) removeLaunchpadEntry(contextMenu.entry.id);
             setContextMenu(null);
           }}
         />
@@ -228,17 +280,25 @@ function LaunchpadTile({
   );
 }
 
-function TileContextMenu({
+function LaunchpadContextMenu({
   anchor,
+  entry,
   x,
   y,
   onClose,
+  onEdit,
+  onRunAdmin,
+  onAddNew,
   onDelete,
 }: {
   anchor: HTMLElement | null;
+  entry: LaunchpadEntry | null;
   x: number;
   y: number;
   onClose: () => void;
+  onEdit: () => void;
+  onRunAdmin: () => void;
+  onAddNew: () => void;
   onDelete: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -247,7 +307,7 @@ function TileContextMenu({
   useLayoutEffect(() => {
     const host = anchor?.closest("[data-notch-hit]") ?? document.body;
     const bounds = host.getBoundingClientRect();
-    const menuW = menuRef.current?.offsetWidth ?? 128;
+    const menuW = menuRef.current?.offsetWidth ?? 168;
     const menuH = menuRef.current?.offsetHeight ?? 36;
     const minLeft = bounds.left + MENU_EDGE;
     const maxLeft = Math.max(minLeft, bounds.right - menuW - MENU_EDGE);
@@ -258,7 +318,7 @@ function TileContextMenu({
       left: Math.min(Math.max(x, minLeft), maxLeft),
       top: Math.min(Math.max(y, minTop), maxTop),
     });
-  }, [anchor, x, y]);
+  }, [anchor, x, y, entry?.id, entry?.kind]);
 
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
@@ -290,7 +350,11 @@ function TileContextMenu({
   return createPortal(
     <motion.div
       ref={menuRef}
-      className="pointer-events-auto fixed z-[60] min-w-[120px] rounded-[10px] bg-elevated p-1 shadow-[0_10px_30px_rgb(0_0_0/0.6)] ring-1 ring-separator"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      className="pointer-events-auto fixed z-[60] min-w-[164px] rounded-[10px] bg-elevated p-1 shadow-[0_10px_30px_rgb(0_0_0/0.6)] ring-1 ring-separator"
       style={{
         left: pos?.left ?? x,
         top: pos?.top ?? y,
@@ -300,33 +364,66 @@ function TileContextMenu({
       animate={{ opacity: 1, transform: "scale(1)", transition: popover.enter }}
       exit={{ opacity: 0, transform: "scale(0.98)", transition: popover.exit }}
     >
-      <button
-        type="button"
-        onClick={onDelete}
-        className="flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-left text-footnote text-red hover:bg-fill-2"
-      >
-        <Trash size={13} weight="bold" />
-        <span>{t("Löschen")}</span>
-      </button>
+      {entry ? (
+        <>
+          <ContextMenuItem icon={PencilSimple} label={t("Bearbeiten")} onClick={onEdit} />
+          {entry.kind !== "url" && (
+            <ContextMenuItem icon={ShieldCheck} label={t("Als Administrator ausführen")} onClick={onRunAdmin} />
+          )}
+          <ContextMenuItem icon={Plus} label={t("Neue App hinzufügen")} onClick={onAddNew} />
+          <div className="my-1 h-px bg-separator" />
+          <ContextMenuItem icon={Trash} label={t("Löschen")} onClick={onDelete} danger />
+        </>
+      ) : (
+        <ContextMenuItem icon={Plus} label={t("Neue App hinzufügen")} onClick={onAddNew} />
+      )}
     </motion.div>,
     host,
   );
 }
 
-function AddEntryForm({
-  onCancel,
-  onAdded,
+function ContextMenuItem({
+  icon: I,
+  label,
+  onClick,
+  danger,
 }: {
-  onCancel: () => void;
-  onAdded: () => void;
+  icon: Icon;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
 }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-left text-footnote hover:bg-fill-2 ${
+        danger ? "text-red" : "text-label-2 hover:text-label"
+      }`}
+    >
+      <I size={13} weight="bold" />
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function EntryForm({
+  initialEntry,
+  onCancel,
+  onSaved,
+}: {
+  initialEntry?: LaunchpadEntry;
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const isEditing = !!initialEntry;
   const mergedApps = useApps();
-  const [title, setTitle] = useState("");
-  const [target, setTarget] = useState("");
-  const [icon, setIcon] = useState<string | null>(null);
-  const [iconLabel, setIconLabel] = useState("");
-  const [sourceAppId, setSourceAppId] = useState<string | undefined>(undefined);
-  const [group, setGroup] = useState("");
+  const [title, setTitle] = useState(initialEntry?.title ?? "");
+  const [target, setTarget] = useState(initialEntry?.target ?? "");
+  const [icon, setIcon] = useState<string | null>(initialEntry?.icon ?? null);
+  const [iconLabel, setIconLabel] = useState(initialEntry?.icon ? initialEntry.title : "");
+  const [sourceAppId, setSourceAppId] = useState<string | undefined>(initialEntry?.sourceAppId);
+  const [group, setGroup] = useState(initialEntry?.group ?? "");
 
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -575,21 +672,26 @@ function AddEntryForm({
         }
       }
 
-      if (isDuplicateLaunchpadEntry(cleanTitle, syntax.target, syntax.kind)) {
+      if (isDuplicateLaunchpadEntry(cleanTitle, syntax.target, syntax.kind, initialEntry?.id)) {
         setFormError(t("Eintrag ist bereits vorhanden"));
         return;
       }
 
       const cleanGroup = group.trim();
-      addLaunchpadEntry({
+      const payload = {
         title: cleanTitle,
         target: syntax.target,
         kind: syntax.kind,
         icon,
         ...(sourceAppId ? { sourceAppId } : {}),
         ...(cleanGroup ? { group: cleanGroup } : {}),
-      });
-      onAdded();
+      };
+      if (initialEntry) {
+        updateLaunchpadEntry(initialEntry.id, payload);
+      } else {
+        addLaunchpadEntry(payload);
+      }
+      onSaved();
     } finally {
       setSubmitting(false);
     }
@@ -600,6 +702,9 @@ function AddEntryForm({
   return (
     <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-y-auto pt-1 pb-1 [scrollbar-width:none]">
       <div className="flex flex-col gap-2">
+        <div className="text-footnote font-semibold text-label">
+          {isEditing ? t("App bearbeiten") : t("Neue App hinzufügen")}
+        </div>
         <FormRow label={t("Titel")}>
           <div ref={titleWrapRef} className="relative flex-1">
             <input
@@ -609,7 +714,7 @@ function AddEntryForm({
               autoComplete="off"
               autoFocus
               value={title}
-              onFocus={() => {
+              onClick={() => {
                 if (title.trim().length > 0) setSuggestionsOpen(true);
               }}
               onChange={(e) => {
@@ -723,7 +828,7 @@ function AddEntryForm({
           {t("Abbrechen")}
         </Button>
         <Button primary disabled={!canSubmit} onClick={() => void handleSubmit()}>
-          {t("Hinzufügen")}
+          {isEditing ? t("Sichern") : t("Hinzufügen")}
         </Button>
       </div>
 
