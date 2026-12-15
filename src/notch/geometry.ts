@@ -23,11 +23,19 @@ export const DOCK_HEIGHT = 48;
 /** Padding when open. Inner radii = r − PADDING (concentric). */
 export const PADDING = 16;
 
+/** Scale factor for the idle closed notch (1 = original 188×30). */
+export const CLOSED_SCALE = 0.9;
+
+function scaleGeometry(g: NotchGeometry, scale: number): NotchGeometry {
+  const round = (v: number) => Math.round(v * scale * 10) / 10;
+  return { w: round(g.w), h: round(g.h), r: round(g.r), ear: round(g.ear) };
+}
+
 export const geometry = {
-  /** Idle: MacBook notch proportions (about 185 × 32 pt). */
-  closed: { w: 188, h: 30, r: 10, ear: 6 },
-  /** Hover: slightly larger, as feedback. */
-  peek: { w: 204, h: 34, r: 12, ear: 7 },
+  /** Idle: MacBook notch proportions, scaled by CLOSED_SCALE (base 188 × 30). */
+  closed: scaleGeometry({ w: 188, h: 30, r: 10, ear: 6 }, CLOSED_SCALE),
+  /** Hover: slightly larger, as feedback (scaled proportionally with closed). */
+  peek: scaleGeometry({ w: 204, h: 34, r: 12, ear: 7 }, CLOSED_SCALE),
   /** Closed with a live activity (music): side slots for cover + equalizer. */
   live: { w: 284, h: 30, r: 10, ear: 6 },
   /** Gaming mode: wider slots for FPS/CPU on the left and GPU/RAM on the right. */
