@@ -21,6 +21,7 @@ import { findTab, settingsTab, tabs, type NotchTab } from "./tabs";
 import { holdOpen, pinned, togglePin, useNotchState, type NotchStatus } from "./useNotchState";
 import { t } from "../i18n";
 import { timer } from "../features/timer/store";
+import { useFullscreen } from "../features/system/gaming";
 import { checkFreshness, requestAppsFocus } from "../features/apps/store";
 
 /** If the notch was closed at most this long, it reopens on the last used tool. */
@@ -34,11 +35,7 @@ export function Notch() {
   const { tools: toolSettings, display: displaySettings } = settings.use();
   // Focus mode as a line: no live activity, no dots, only the thin strip at the edge.
   const line = focus && displaySettings.focusStyle === "line";
-  // Line as the normal closed look: hover and click work as usual, but nothing shows
-  // while closed. Only a finished timer opens it into the notch, until dismissed.
   const timerDone = timer.use().finished;
-  const idleLine = !focus && displaySettings.idleStyle === "line";
-  const alert = idleLine && timerDone;
   const visible = toolSettings.filter((t) => t.enabled).map((t) => findTab(t.id)).filter((t): t is NotchTab => !!t);
   const { tabId } = nav.use();
   // Hidden tool active (e.g. just disabled) → first visible one.
@@ -50,6 +47,13 @@ export function Notch() {
   const suppressAppsFocusRef = useRef(false);
   const np = useNowPlaying();
   const live = useLiveActivity();
+  const isFullscreen = useFullscreen();
+  // Slim in full screen overrides the closed style unless gaming mode's stats bar is active (gaming wins).
+  const slimInFullscreen = displaySettings.visibility === "slim-fullscreen" && isFullscreen && live.id !== "system";
+  // Line as the normal closed look: hover and click work as usual, but nothing shows
+  // while closed. Only a finished timer opens it into the notch, until dismissed.
+  const idleLine = !focus && (slimInFullscreen ? "line" : displaySettings.idleStyle) === "line";
+  const alert = idleLine && timerDone;
 
   // Like the Dynamic Island: opening jumps to the running activity's tool,
   // but only after a pause. Closed briefly (copying a key, grabbing a file) → you
@@ -116,6 +120,11 @@ export function Notch() {
   useEffect(() => {
     if (focus) close();
   }, [focus, close]);
+
+  // Slim in full screen active → collapse an open notch to the slim line.
+  useEffect(() => {
+    if (slimInFullscreen) close();
+  }, [slimInFullscreen, close]);
 
   // Three quick clicks toggle focus mode (in the browser also off; natively Rust counts).
   const onClick = (e: React.MouseEvent) => {

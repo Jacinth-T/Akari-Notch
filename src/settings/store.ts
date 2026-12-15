@@ -28,7 +28,7 @@ export interface Settings {
    * `offset` = horizontal offset from the center in CSS px (set by dragging).
    */
   display: {
-    visibility: "always" | "hide-fullscreen";
+    visibility: "always" | "hide-fullscreen" | "slim-fullscreen";
     monitor: string | null;
     offset: number;
     /** Focus mode look: half transparent (as before) or shrunk to a thin line at the edge. */
@@ -141,6 +141,8 @@ export const firstRun = (() => {
 
 export const settings = createStore<Settings>(defaults, { persist: "settings" });
 
+const VALID_VISIBILITY = new Set<Settings["display"]["visibility"]>(["always", "hide-fullscreen", "slim-fullscreen"]);
+
 // Fill in settings from older versions: new fields + append new tools.
 settings.set((s) => {
   const known = new Set<string>(TOOL_IDS);
@@ -151,13 +153,15 @@ settings.set((s) => {
     if (id === "overview") tools.unshift({ id, enabled: true });
     else tools.push({ id, enabled: !DEFAULT_OFF.has(id) });
   }
+  const mergedDisplay = { ...defaults.display, ...s.display };
+  const visibility = VALID_VISIBILITY.has(mergedDisplay.visibility) ? mergedDisplay.visibility : defaults.display.visibility;
   return {
     ...defaults,
     ...s,
     tools,
     trading: { ...defaults.trading, ...s.trading },
     usage: { ...defaults.usage, ...s.usage },
-    display: { ...defaults.display, ...s.display },
+    display: { ...mergedDisplay, visibility },
     gaming: { ...defaults.gaming, ...s.gaming },
     discord: { ...defaults.discord, ...s.discord },
     alarm: { ...defaults.alarm, ...s.alarm },

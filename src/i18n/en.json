@@ -508,5 +508,7 @@
  "Ziel": "Target",
  "Als Administrator ausführen": "Run as Administrator",
  "App bearbeiten": "Edit app",
- "Neue App hinzufügen": "Add New App"
+ "Neue App hinzufügen": "Add New App",
+ "Vollbild: dünn": "Slim in full screen",
+ "Schrumpft bei Vollbild-Apps auf eine dünne Linie": "Shrinks to a thin line during full-screen apps"
 }

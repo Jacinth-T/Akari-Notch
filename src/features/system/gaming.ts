@@ -10,6 +10,11 @@ export function startGamingWatch() {
   display.onFullscreen((on) => fullscreen.set(on));
 }
 
+/** True while a full-screen window covers the notch's monitor (from display.rs). */
+export function useFullscreen(): boolean {
+  return fullscreen.use();
+}
+
 /** Is the closed notch showing FPS and load right now? */
 export function useGamingLive(): boolean {
   const mode = settings.use().gaming.mode;

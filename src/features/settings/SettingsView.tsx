@@ -348,9 +348,15 @@ function Display() {
   }, []);
   const label = (m: MonitorInfo, i: number) => `${m.primary ? t("Hauptbildschirm") : t("Bildschirm {n}", { n: i + 1 })} · ${m.width}×${m.height}`;
 
+  const visibilityHint: Record<typeof d.visibility, string> = {
+    always: t("Bleibt über jedem Fenster, auch im Vollbild"),
+    "hide-fullscreen": t("Verschwindet bei Spielen, Videos und Präsentationen"),
+    "slim-fullscreen": t("Schrumpft bei Vollbild-Apps auf eine dünne Linie"),
+  };
+
   return (
     <Group id="settings-display">
-      <Row label={t("Sichtbarkeit")} hint={d.visibility === "always" ? t("Bleibt über jedem Fenster, auch im Vollbild") : t("Verschwindet bei Spielen, Videos und Präsentationen")}>
+      <Row label={t("Sichtbarkeit")} hint={visibilityHint[d.visibility] ?? visibilityHint.always}>
         <Segmented
           id="display-visibility"
           size="sm"
@@ -359,6 +365,7 @@ function Display() {
           options={[
             { value: "always", label: t("Immer oben") },
             { value: "hide-fullscreen", label: t("Vollbild: aus") },
+            { value: "slim-fullscreen", label: t("Vollbild: dünn") },
           ]}
         />
       </Row>
