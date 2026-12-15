@@ -12,7 +12,7 @@ import { DOCK_HEIGHT, HEADER_HEIGHT, geometry, openGeometry, type NotchGeometry 
 import { HeaderButton, headerSlot } from "./header";
 import { sizeOverride } from "./size";
 import { NotchShape } from "./NotchShape";
-import { NotchClock } from "./NotchClock";
+import { NotchClock, NotchClockTime } from "./NotchClock";
 import { drop } from "../platform/drop";
 import { settings } from "../settings/store";
 import { nav, navigate } from "./nav";
@@ -286,7 +286,7 @@ export function Notch() {
                 animate={{ opacity: 1, transform: "translateY(0px)", filter: "blur(0px)", transition: content.enter }}
                 exit={{ opacity: 0, transform: "translateY(-4px)", filter: "blur(4px)", transition: content.exit }}
               >
-                <Header title={t(tab.label)} onDragStart={drag.onPointerDown} />
+                <Header tabId={tab.id} title={t(tab.label)} onDragStart={drag.onPointerDown} />
                 <div className="relative min-h-0 flex-1 overflow-clip">
                   <AnimatePresence mode="popLayout" initial={false}>
                     <motion.div
@@ -311,12 +311,22 @@ export function Notch() {
   );
 }
 
-/** Header: tool title on the left, actions + pin on the right. The middle (camera) stays free. */
-function Header({ title, onDragStart }: { title: string; onDragStart: (e: React.PointerEvent) => void }) {
+/**
+ * Tabs where the centered header clock is hidden:
+ * - overview: already displays a large clock in the view body
+ * - clipboard: 5-item filter segmented control crosses center when items exist
+ * - trading: Demo badge + range segmented control crosses center (Live in German is tight)
+ * - ask: long model name (up to max-w-40) can reach center
+ */
+const CLOCK_HIDDEN_TABS = new Set(["overview", "clipboard", "trading", "ask"]);
+
+/** Header: tool title on the left, centered clock overlay, actions + pin on the right. */
+function Header({ tabId, title, onDragStart }: { tabId: string; title: string; onDragStart: (e: React.PointerEvent) => void }) {
   const isPinned = pinned.use();
+  const showClock = !CLOCK_HIDDEN_TABS.has(tabId);
   return (
     // Empty header space = drag handle.
-    <div data-drag-handle onPointerDown={onDragStart} className="flex shrink-0 items-center justify-between gap-3 px-4" style={{ height: HEADER_HEIGHT + 4 }}>
+    <div data-drag-handle onPointerDown={onDragStart} className="relative flex shrink-0 items-center justify-between gap-3 px-4" style={{ height: HEADER_HEIGHT + 4 }}>
       <div className="relative min-w-0 flex-1">
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.h2
@@ -330,6 +340,11 @@ function Header({ title, onDragStart }: { title: string; onDragStart: (e: React.
           </motion.h2>
         </AnimatePresence>
       </div>
+      {showClock && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <NotchClockTime />
+        </div>
+      )}
       <div className="flex items-center gap-1">
         {/* Tools render here via <HeaderActions> (src/notch/header.tsx). The grid stacks old and new during a switch. */}
         <div ref={(el) => headerSlot.set(el)} className="grid" />
