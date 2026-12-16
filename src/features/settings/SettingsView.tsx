@@ -450,6 +450,18 @@ function Display() {
       <Row label={t("Aufnahme-Punkte")} hint={t("Grün: Mikrofon/Kamera aktiv · Rot: Bildschirm wird aufgenommen")}>
         <Switch label={t("Aufnahme-Punkte")} checked={s.privacyDots} onChange={(privacyDots) => updateSettings({ privacyDots })} />
       </Row>
+      <Row label={t("Design")} hint={t("Klassisch behält den ursprünglichen Look. Techno nutzt die neue Schrift.")}>
+        <Segmented
+          id="clock-design"
+          size="sm"
+          value={s.design}
+          onChange={(design) => updateSettings({ design })}
+          options={[
+            { value: "classic", label: t("Klassisch") },
+            { value: "techno", label: t("Techno") },
+          ]}
+        />
+      </Row>
     </Group>
   );
 }

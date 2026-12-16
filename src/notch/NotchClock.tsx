@@ -60,13 +60,37 @@ export function NotchClockTime() {
 }
 
 function ClockReadout({ time, period }: { time: string; period: string }) {
+  const techno = settings.use().design === "techno";
   return (
     <>
-      <span className="tabular text-footnote font-medium text-label select-none">
-        {time}
+      <span
+        className={`font-clock text-label select-none${techno ? "" : " tabular"}`}
+        style={{
+          fontSize: "var(--clock-time-size)",
+          lineHeight: "var(--clock-time-leading)",
+          fontWeight: "var(--clock-weight)",
+        }}
+      >
+        {techno
+          ? Array.from(time, (ch, i) =>
+              /\d/.test(ch) ? (
+                <span key={i} className="inline-block w-[0.78em] text-center">
+                  {ch}
+                </span>
+              ) : (
+                ch
+              ),
+            )
+          : time}
       </span>
       {period && (
-        <span className="ml-1 text-[10px] font-medium text-white/70 select-none">
+        <span
+          className="font-clock ml-1 text-white/70 select-none"
+          style={{
+            fontSize: "var(--clock-period-size)",
+            fontWeight: "var(--clock-weight)",
+          }}
+        >
           {period}
         </span>
       )}

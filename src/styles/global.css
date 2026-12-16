@@ -38,6 +38,23 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Clock design tokens switched via <html data-design="classic" | "techno">. */
+:root {
+  --clock-font: var(--font-sans);
+  --clock-time-size: var(--text-footnote);
+  --clock-time-leading: var(--text-footnote--line-height);
+  --clock-period-size: 10px;
+  --clock-weight: 500;
+}
+
+:root[data-design="techno"] {
+  --clock-font: "Audiowide", var(--font-sans);
+  --clock-time-size: 13px;
+  --clock-time-leading: normal;
+  --clock-period-size: 10px;
+  --clock-weight: 400;
+}
+
 /*
  * Press feedback for everything clickable. Reacts instantly (scale on press),
  * hover only with a real mouse.

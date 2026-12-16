@@ -63,4 +63,5 @@
    "inline" so the variable resolves on the element instead of :root. */
 @theme inline {
   --color-accent: var(--accent);
+  --font-clock: var(--clock-font);
 }

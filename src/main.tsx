@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { createRoot } from "react-dom/client";
 import { MotionConfig } from "motion/react";
+import "@fontsource/audiowide/latin-400.css";
 import "./styles/global.css";
 import { Notch } from "./notch/Notch";
 import { DesktopMock } from "./dev/DesktopMock";
@@ -62,6 +63,17 @@ const applyLanguage = () => {
 };
 applyLanguage();
 settings.subscribe(applyLanguage);
+
+// Design: set data-design on the document root so clock CSS variables switch live.
+let lastDesign = "";
+const applyDesign = () => {
+  const { design } = settings.get();
+  if (design === lastDesign) return;
+  lastDesign = design;
+  document.documentElement.dataset.design = design;
+};
+applyDesign();
+settings.subscribe(applyDesign);
 
 // The notch isn't a web page: no browser context menu (except in text fields for
 // cut/paste) and in the app no browser shortcuts like reload or print.

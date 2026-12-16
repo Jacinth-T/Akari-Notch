@@ -45,6 +45,8 @@ export interface Settings {
   privacyDots: boolean;
   /** Show the clock on the right edge of the closed notch while music plays. */
   clockWhileMusic: boolean;
+  /** Clock appearance: "classic" keeps Inter 12px, "techno" uses Audiowide 13px with fixed digit cells. */
+  design: "classic" | "techno";
   /** Discord call in the notch (local RPC, on = Discord tool enabled). The client secret is stored with the secrets. */
   discord: { clientId: string };
   alarm: { sound: AlarmSound; volume: number; duration: AlarmDuration };
@@ -103,6 +105,7 @@ const defaults: Settings = {
   gaming: { mode: "off" },
   privacyDots: false,
   clockWhileMusic: false,
+  design: "classic",
   discord: { clientId: "" },
   alarm: { sound: "chime", volume: 0.7, duration: 5 },
   language: "en",
@@ -142,6 +145,7 @@ export const firstRun = (() => {
 export const settings = createStore<Settings>(defaults, { persist: "settings" });
 
 const VALID_VISIBILITY = new Set<Settings["display"]["visibility"]>(["always", "hide-fullscreen", "slim-fullscreen"]);
+const VALID_DESIGN = new Set<Settings["design"]>(["classic", "techno"]);
 
 // Fill in settings from older versions: new fields + append new tools.
 settings.set((s) => {
@@ -155,9 +159,11 @@ settings.set((s) => {
   }
   const mergedDisplay = { ...defaults.display, ...s.display };
   const visibility = VALID_VISIBILITY.has(mergedDisplay.visibility) ? mergedDisplay.visibility : defaults.display.visibility;
+  const design = VALID_DESIGN.has(s.design) ? s.design : defaults.design;
   return {
     ...defaults,
     ...s,
+    design,
     tools,
     trading: { ...defaults.trading, ...s.trading },
     usage: { ...defaults.usage, ...s.usage },
