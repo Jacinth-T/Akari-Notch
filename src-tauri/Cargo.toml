@@ -41,12 +41,14 @@ rqrr = { version = "0.10", default-features = false }
 aes-gcm = "0.10"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+kakasi = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
   "Foundation",
   "Foundation_Collections",
+  "Globalization",
   "Security_Credentials",
   "Security_Cryptography",
   "Media_Control",

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform } from "motion/react";
 import { ArrowUpRight, MusicNoteSimple, Pause, Play, SkipBack, SkipForward } from "@phosphor-icons/react";
-import { artwork as artworkSwap, content, fade, springs } from "../../design/motion";
+import { artwork as artworkSwap, content, lyricsRoll, springs } from "../../design/motion";
 import { useSmoothArtwork } from "./artwork";
 import { useLyrics } from "./lyrics";
 import { livePosition, media, useNowPlaying, type NowPlaying } from "../../platform/media";
@@ -13,8 +13,14 @@ import { MIXER_MAX_ROWS, MIXER_ROW, MixerList, MixerToggle, useMixer } from "./M
 import { Equalizer } from "./Equalizer";
 import { t } from "../../i18n";
 
-/** Extra height when lyrics are enabled: mt-2 (8 px) + text-caption line-height (14 px). */
-const LYRICS_ROW = 8 + 14;
+/** Body line-height (18 px) + vertical padding (2 × 2 px) inside the lyrics clip box. */
+const LYRICS_BOX_H = 18 + 4;
+/** Extra height when lyrics are shown: mt-2 (8 px) + clip box height (22 px). */
+const LYRICS_ROW = 8 + LYRICS_BOX_H;
+/** Vertical roll distance in px (matches clip box height so lines clear the edge). */
+const ROLL = LYRICS_BOX_H;
+/** 1 = new line enters from below and old line exits upward; -1 reverses both. */
+const LYRICS_ROLL_DIR = 1;
 
 /*
  * Layout like the expanded Dynamic Island:
@@ -27,14 +33,14 @@ const LYRICS_ROW = 8 + 14;
 export function NowPlayingView() {
   const np = useNowPlaying();
   const showLyrics = settings.use().showLyrics;
-  const lyricLine = useLyrics(np, showLyrics);
+  const { hasLyrics, active: lyric } = useLyrics(np, showLyrics);
   const mix = useMixer();
   const [mixerOpen, setMixerOpen] = useState(false);
   const source = mix.source?.name;
 
   // The mixer grows the notch by its rows (at most MIXER_MAX_ROWS, then it scrolls).
   const rows = Math.min(MIXER_MAX_ROWS, (mix.system ? 1 : 0) + Math.max(1, mix.apps.length));
-  const lyricsExtra = showLyrics ? LYRICS_ROW : 0;
+  const lyricsExtra = showLyrics && hasLyrics ? LYRICS_ROW : 0;
   useEffect(() => {
     const base = findTab("media")!.size;
     if (mixerOpen && np) {
@@ -82,21 +88,25 @@ export function NowPlayingView() {
           <MixerToggle open={mixerOpen} onToggle={() => setMixerOpen((o) => !o)} />
         </div>
       </div>
-      {showLyrics && (
-        <div className="relative mt-2 h-[14px] overflow-hidden">
-          <AnimatePresence mode="popLayout" initial={false}>
-            {lyricLine && (
-              <motion.div
-                key={lyricLine}
-                className="w-full truncate text-center text-caption text-label-2"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1, transition: fade }}
-                exit={{ opacity: 0, transition: fade }}
-              >
-                {lyricLine}
-              </motion.div>
-            )}
-          </AnimatePresence>
+      {showLyrics && hasLyrics && (
+        <div className="mt-2 flex items-center gap-2.5" style={{ height: LYRICS_BOX_H }}>
+          <span className="shrink-0 whitespace-nowrap text-caption text-label-2">{t("Songtexte")}</span>
+          <div className="relative h-full min-w-0 flex-1 overflow-hidden">
+            <AnimatePresence mode="popLayout" initial={false}>
+              {lyric && (
+                <motion.div
+                  key={lyric.key}
+                  className="flex h-full w-full items-center py-[2px]"
+                  initial={{ y: ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)" }}
+                  animate={{ y: 0, opacity: 1, filter: "blur(0px)", transition: lyricsRoll }}
+                  exit={{ y: -ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)", transition: lyricsRoll }}
+                >
+                  <span className={`w-full truncate px-0.5 text-center text-body text-label ${lyric.romanized ? "italic" : ""}`}>{lyric.text}</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+          <span aria-hidden className="invisible shrink-0 whitespace-nowrap text-caption">{t("Songtexte")}</span>
         </div>
       )}
       <AnimatePresence>{mixerOpen && <MixerList key="mixer" data={mix} />}</AnimatePresence>

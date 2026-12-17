@@ -11,6 +11,7 @@ const FETCH_DEBOUNCE_MS = 300;
 export interface LyricLine {
   time: number;
   text: string;
+  romanized?: boolean;
 }
 
 /** Returns the index of the active lyric line at `position` seconds, or -1 before the first line. */
@@ -21,11 +22,23 @@ export function activeLyricIndex(lines: LyricLine[], position: number): number {
   return -1;
 }
 
+export interface ActiveLyric {
+  /** Stable per-track-and-line key so repeated identical lines still animate. */
+  key: string;
+  text: string;
+  romanized: boolean;
+}
+
+export interface LyricsResult {
+  hasLyrics: boolean;
+  active: ActiveLyric | null;
+}
+
 /**
  * Fetches and syncs LRC lines for the currently playing track while mounted and enabled.
  * Schedules one timeout to the next line boundary rather than polling.
  */
-export function useLyrics(np: NowPlaying | null, enabled: boolean): string | null {
+export function useLyrics(np: NowPlaying | null, enabled: boolean): LyricsResult {
   const [lines, setLines] = useState<LyricLine[] | null>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
   const genRef = useRef(0);
@@ -94,6 +107,11 @@ export function useLyrics(np: NowPlaying | null, enabled: boolean): string | nul
     };
   }, [enabled, lines, np?.position, np?.isPlaying, np?.updatedAt]);
 
-  if (!enabled || !lines || activeIndex < 0) return null;
-  return lines[activeIndex]?.text || null;
+  const hasLyrics = Boolean(enabled && lines && lines.length > 0);
+  if (!hasLyrics || activeIndex < 0) return { hasLyrics, active: null };
+  const line = lines![activeIndex];
+  return {
+    hasLyrics,
+    active: line?.text ? { key: `${genRef.current}:${activeIndex}`, text: line.text, romanized: Boolean(line.romanized) } : null,
+  };
 }

@@ -36,6 +36,9 @@ const easeOut = [0.23, 1, 0.32, 1] as const;
 /** Quick fade for overlays ("Copied", status changes). */
 export const fade = { duration: 0.16 * slow, ease: easeOut } satisfies Transition;
 
+/** Fluid vertical lyric roll: simultaneous glide with soft ease-out settling. */
+export const lyricsRoll = { duration: 0.44 * slow, ease: easeOut } satisfies Transition;
+
 /** Crossfade for large areas (covers, charts), a bit calmer. */
 export const crossfade = { duration: 0.4 * slow, ease: "easeInOut" } satisfies Transition;
 
