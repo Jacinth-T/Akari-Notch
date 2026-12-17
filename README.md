@@ -1,94 +1,161 @@
 # Akari Notch
 
-Windows never had a Dynamic Island. Now it does.
+Akari Notch is a Windows desktop overlay that sits at the top edge of the screen and expands on hover, click, or `Ctrl + Alt + Space`. When closed, it displays the clock, live activity (timers, Discord calls, media playback, or gaming stats), and optional privacy indicators; when open, it houses 17 local and connected tools inside a single Tauri and WebView2 window.
 
-A Dynamic-Island-style notch for Windows. It sits at the top of your screen, stays out of the way until you need it, and opens on hover, click or **Ctrl + Alt + Space**.
+## Screenshots
 
-Inside: an Apps launcher with fuzzy search and pinned apps, music controls with a live equalizer and per-app volume mixer, a secure vault for passwords and 2FA codes, live weather, your Discord call, your portfolio, an AI chat (Claude, ChatGPT and more) with local usage tracking, clipboard history, a file shelf, a file and unit converter, timers, to-dos and notes, live hardware stats with FPS for games, and privacy dots for mic, camera and screen recording.
+Closed notch showing the clock:
 
-Make it yours: reorder or hide any tool, move the notch, pick the monitor, hide it automatically in fullscreen apps, or triple-click it to fade it out when it's in the way. All of that in a single executable of a few megabytes, with smooth animations throughout.
+![Closed Akari Notch showing the clock](docs/screenshots/closed.png)
+
+Now Playing with media controls and synced lyrics:
+
+![Now Playing tab with playback controls and synced lyrics](docs/screenshots/media.png)
+
+Apps launcher with search results and pinned apps:
+
+![Apps tab searching installed applications](docs/screenshots/apps.png)
+
+Launchpad grid for apps and shortcuts:
+
+![Launchpad tab showing a grid of app tiles](docs/screenshots/launchpad.png)
+
+Overview with clock, weather, active media, Focus toggle, and volume slider:
+
+![Overview tab with time, weather, media, Focus, and volume controls](docs/screenshots/overview.png)
+
+Clipboard history with image thumbnails and type filters:
+
+![Clipboard tab showing copied image entries and filters](docs/screenshots/clipboard.png)
+
+Settings view on the General page:
+
+![Settings tab on the General configuration page](docs/screenshots/settings.png)
+
+Techno design using Audiowide and Oxanium typography:
+
+![Now Playing tab using the Techno design fonts](docs/screenshots/techno.png)
 
 ## Features
 
-### Windows and System
+### Notch and display
 
-- **Apps**: Search, launch, and pin desktop applications and Windows Store packages with high-resolution extracted icons and fuzzy ranking.
-- **Overview**: A compact control center showing time, weather, currently playing media, Windows focus mode, and a master volume slider.
-- **Now Playing**: Controls anything with a Windows media session (Spotify, browser players, etc.) and displays album artwork, track title, progress bar, a per-app volume mixer, and a live equalizer driven by audio output.
-- **Clipboard**: In-memory clipboard history of text, links, images, and files with previews and filters. Password managers are excluded, and nothing is written to disk.
-- **Shelf**: Drag-and-drop file parking spot. Drop files onto the notch or press Ctrl + V to store, open, copy, or reveal them later.
-- **Hardware**: Real-time CPU, RAM, GPU, VRAM, and ping monitoring with history recorded even while the notch is closed.
-- **Gaming Mode**: Puts FPS, CPU, GPU, and RAM counters into the closed notch, either constantly or while fullscreen games are active (supports DirectX, OpenGL, and Vulkan via a one-time FPS unlock).
-- **Recording dots**: Subtle status indicators that turn green when the microphone or camera is in use, and red during screen recording.
+- **Closed notch**: Displays the 24 h or 12 h clock, active live status (timer countdown, Discord call, Now Playing track and equalizer, or Gaming Mode stats), and optional recording dots (green for mic, camera, or an unmuted Discord call; red for screen recording).
+- **Appearance and positioning**: Supports Classic (`Inter`) and Techno (`Oxanium` and `Audiowide`) typography, multi-monitor selection, horizontal drag repositioning, hover or click opening, and a slim-line idle look.
+- **Display modes**: Includes Focus mode (triple-click the notch or toggle from the tray to dim or collapse to a click-through line), Presentation mode (manual toggle or auto-enabled during screen recording to hide clipboard previews, portfolio balances, and the vault), and fullscreen visibility options (always on top, hide in fullscreen, or slim line in fullscreen).
 
-### Services
+### Tools by tab
 
-- **Ask**: AI chat supporting Claude, ChatGPT, OpenRouter, and custom OpenAI-compatible endpoints with streaming responses and configurable reasoning effort.
-- **AI Usage**: Displays local subscription usage and rate limits for Claude Code, Codex CLI, Gemini CLI, and Cursor without requiring separate API keys.
-- **Weather**: Current weather conditions and 7-day forecast powered by Open-Meteo with optional custom city selection.
-- **Portfolio**: Connects to Trading 212 (read-only) to show profit/loss and history charts in live or demo mode.
-- **Discord**: Displays active Discord voice call state, speaking participants, and quick mute/deafen/disconnect buttons.
+- **Overview**: Control center showing the current time and date, local weather summary, active live item (timer, Discord call, or media), Windows Focus / Do Not Disturb toggle, master volume slider, and presentation mode toggle.
+- **Now Playing**: Controls Windows GSMTC media sessions (play/pause, previous, next, seek, and click artwork or title to open the source app) with album art, a live audio equalizer, a per-app volume mixer, and opt-in synced lyrics from LRCLIB with automatic Japanese romaji conversion.
+- **Timer**: Focus and Break countdown timers with presets, custom minute entry (or scroll-wheel adjustment), six synthesized WebAudio alarm sounds, and a live countdown in the closed notch.
+- **To-Dos**: Local task checklist supporting completion toggles and starred priority items.
+- **Note**: Single local scratchpad note that auto-saves on edit and shows a word count.
+- **Clipboard**: In-memory clipboard history (up to 40 entries, up to 8 images; never written to disk; skips password manager entries) with All, Text, Links, Images, and Files filters, image previews, and presentation-mode masking.
+- **Shelf**: File parking spot storing up to 30 file references via drag-and-drop or `Ctrl + V` so you can open, copy, or reveal items in File Explorer later.
+- **Ask**: Streaming AI chat for OpenRouter, OpenAI (ChatGPT), Anthropic (Claude), or custom OpenAI-compatible endpoints, with reasoning effort levels, quick actions on copied clipboard text (summarize, rephrase, translate), and session-only chat history.
+- **Converter**: Offline converter for images (`png`, `jpg`, `webp`, `ico`, `bmp`, `dds`), documents (`pdf`, `docx`, `txt`, `md`, `html`; PDF output prints via headless Microsoft Edge), spreadsheets (`xlsx`, `csv`, `json`, `html`, `pdf`), audio/video (via `ffmpeg` if installed), and units (length, mass, temperature, volume, speed).
+- **Portfolio**: Read-only Trading 212 portfolio view (Live or Demo) showing total value, cash, invested amount, open/realized P&L, positions, and 1D/7D/30D/All charts, masked during presentation mode.
+- **AI Usage**: Reads local sign-in data to show plan usage and rate-limit windows for Claude Code, Codex CLI, Gemini CLI, and Cursor without separate API keys.
+- **Weather**: Current conditions and 7-day forecast from Open-Meteo using automatic IP-based location or manual city search.
+- **Hardware**: Live CPU, RAM, GPU load/VRAM, and ping (`1.1.1.1`) stats with 1-minute rolling charts; pairs with Gaming Mode to show FPS (via ETW after a one-time elevation unlock), CPU, GPU, and RAM in the closed notch.
+- **Discord**: Connects to the desktop Discord client via local IPC RPC (using your own Discord developer app Client ID and secret) to show the active voice channel, speaking participants, and mute, deafen, and hang-up controls.
+- **Vault**: Local encrypted password manager and TOTP 2FA authenticator stored in `vault.bin` using Windows DPAPI, a 4-digit PIN gate, optional Windows Hello sealing, 30-second clipboard auto-clear, and automatic locking on leave or presentation mode.
+- **Apps**: Fuzzy-searches indexed Start Menu shortcuts (`.lnk`) and user-added `.exe`/`.lnk` apps, with pinned apps, recent launches, and extracted icons.
+- **Launchpad**: Five-column tile grid for `.exe`, `.lnk`, and `http://`/`https://` shortcuts with drag-and-drop reordering, custom icons, edit/delete context menus, and Run as Administrator support for local targets.
 
-### Local and Offline Tools
+## Keyboard and tray
 
-- **Timer**: Focus and break timers, custom durations, six alarm sounds, and an active countdown displayed in the closed notch.
-- **To-dos & Notes**: Lightweight task checklists and scratchpad notes stored locally on your device.
-- **Converter**: Offline converter for units, images (PNG, JPG, WebP, ICO, BMP, DDS), documents (PDF, DOCX, TXT, Markdown, HTML), spreadsheets (XLSX, CSV, JSON), and audio/video (via ffmpeg if installed).
-- **Vault**: Local encrypted password manager and TOTP 2FA authenticator protected by a 4-digit PIN, Windows DPAPI, and optional Windows Hello biometric/PIN authentication.
+| Input | Action | Where it does not apply |
+| --- | --- | --- |
+| `Ctrl + Alt + Space` | Open or close the notch from anywhere | Fixed global shortcut; not user-remappable in Settings |
+| `Esc` | Close the notch | Clears non-empty search in Apps or closes active forms/inputs first |
+| `Alt + Left` / `Alt + Right` | Switch to previous or next enabled tool | Only when the notch is closed |
+| `Left` / `Right` | Switch to previous or next enabled tool | Inside inputs, textareas, selects, sliders, editable elements, or the Apps, Timer, and Settings views |
+| `1`–`9` | Jump to the 1st–9th enabled tool | While typing in an input or textarea, or when modifier keys are held |
+| `ArrowUp` / `ArrowDown`, `Enter`, `Ctrl + P` | Select, launch, or pin/unpin an app | Only in the Apps view |
+| `Ctrl + V` | Paste copied files or clipboard images | Only in Shelf or Converter |
+| Triple-click notch | Toggle Focus mode | Disabled on interactive controls (buttons, inputs, sliders) |
+| Drag closed notch or header | Move horizontally along the top edge | Disabled in Focus mode and on Launchpad tiles |
 
-## Using It
+Left-clicking the system tray icon opens the notch. Right-clicking opens the tray menu:
 
-| Action | How |
-| --- | --- |
-| Open or close | Hover, click or **Ctrl + Alt + Space** (configurable in settings) |
-| Switch tools | Toolbar at the bottom of the open notch |
-| Settings | Gear icon at the end of the toolbar, or **Settings …** in the tray menu |
-| Tray icon | Left click opens the notch; right click opens the context menu |
-| Move the notch | Drag horizontally while closed or by the header; reset to center in settings |
-| Focus mode | Triple-click the notch to make it transparent and click-through; triple-click again to restore |
-| Add files | Drag onto the notch or paste with Ctrl + V |
+- `Open Akari Notch` (`Ctrl+Alt+Space`)
+- `Settings …`
+- `Focus mode`
+- `Start with Windows`
+- `Quit Akari Notch`
 
-## Privacy and Data
+## Settings
 
-Akari Notch runs entirely locally:
-- No accounts, no external tracking, and no analytics.
-- Clipboard history is kept in memory only and never written to disk.
-- Credentials and API keys are stored securely in Windows Credential Manager.
-- Vault entries are encrypted with Windows DPAPI and optionally sealed with Windows Hello TPM hardware keys.
-- Integrations communicate directly with their respective services only when configured.
+**General**: Controls the open trigger (`Hover` or `Click`), hover delay (`Fast`, `Normal`, `Patient`), `Start with Windows`, displays the `Ctrl + Alt + Space` shortcut, and sets `Design` (`Classic` or `Techno`), `Clock` (`24 h` or `12 h`), and `Show clock while music plays`.
 
-## Development
+**Display**: Configures fullscreen visibility (`Always on top`, `Full screen: hide`, or `Slim in full screen`), monitor selection (when multiple monitors are connected), horizontal position reset, closed look (`Notch` or `Line`), Focus mode toggle and look (`Transparent` or `Line`), Gaming mode (`Off`, `In full screen`, or `Always`) with one-time FPS unlock, recording dots toggle, and Presentation mode (manual toggle and auto-enable on screen recording).
 
-Built with **Tauri 2, React 19, TypeScript, Motion, and Tailwind CSS 4**.
+**Tools**: Lets you show, hide, and drag-reorder all 17 tools in the dock (at least one tool must remain enabled).
 
-## Credits
+**Tool options**: Holds opt-in `Show lyrics (lrclib.net)` for Now Playing, Weather location (`Automatic` via IP or `Manual` city search) and unit (`°C` or `°F`), Timer alarm sound, volume, duration, and preview, and Vault security options (Windows Hello, PIN prompts for passwords and 2FA codes, PIN change, and vault reset).
 
-Built on [L4-Notchbar](https://github.com/Linux5Real/L4-Windows-NotchBar) by Linux5Real, licensed under GPL-3.0.
+**AI**: Configures the `Ask` provider (`OpenRouter`, `ChatGPT`, `Claude`, or `Custom` OpenAI-compatible base URL), API key, model ID, and reasoning effort (`Low`, `Medium`, `High`, `XHigh`), plus toggles for which local `AI Usage` providers to display (`Claude`, `ChatGPT`, `Gemini`, `Cursor`; `Grok` is marked unavailable).
 
-### Prerequisites
+**Connections**: Configures `Discord` local RPC (`Client ID`, `Client secret`, and connection status) and `Trading 212` (`Live` or `Demo` account, `API key`, and `API secret`).
 
-- Node.js 22 or newer
+## Privacy and network
+
+Akari Notch has no user accounts, telemetry, or analytics. Clipboard history is kept in memory only, and offline tools (Timer, To-Dos, Note, Converter, Apps, Launchpad, Vault) make no network requests.
+
+- **Secrets and vault**: API keys and Discord secrets are stored in Windows Credential Manager and read only by the Rust backend. Vault data is saved locally in `vault.bin`, encrypted with Windows DPAPI behind a 4-digit PIN and optionally sealed with AES-256-GCM using a Windows Hello TPM-backed signature.
+- **Weather**: On startup when set to Automatic, and whenever Weather or Overview fetches data, the frontend queries `get.geojs.io` (with `ipwho.is` as fallback) for approximate IP location and `open-meteo.com` for forecasts and city search.
+- **Lyrics**: Disabled by default. Only when `Show lyrics (lrclib.net)` is enabled, the Rust backend sends the current track's cleaned title, artist, and duration to `lrclib.net/api/search`.
+- **Ask**: Only when you send a chat message, the Rust backend sends your prompt history and API key to the selected provider (`openrouter.ai`, `api.openai.com`, `api.anthropic.com`, or your custom base URL).
+- **Portfolio**: Only when Trading 212 credentials are configured and the Portfolio tab is open, the Rust backend queries the Trading 212 API (Live or Demo, read-only).
+- **AI Usage**: Only for enabled providers with local CLI or app sign-in credentials on disk, the Rust backend queries their usage endpoints (`api.anthropic.com`, `chatgpt.com`, Google Cloud Code Assist, or `cursor.com`).
+- **Discord**: Only when enabled with a Client ID and secret, the Rust backend connects to the local Discord IPC pipe and exchanges OAuth tokens through `discord.com/api/oauth2/token`.
+- **Hardware ping**: Only while the Hardware view or Gaming Mode is actively displayed, the Rust backend sends ICMP echo pings to `1.1.1.1`.
+- **Updates**: There is no auto-update; update checks are disabled.
+
+## Requirements and installing
+
+Requirements to build and run from source:
+
+- Windows 11 (or Windows 10 1903+) with Microsoft Edge WebView2 Runtime
+- Node.js
 - Rust (stable toolchain)
-- Windows 10 or 11 with Visual Studio Build Tools (C++ workload) and Windows SDK
+- Visual Studio Build Tools (Desktop development with C++ workload and Windows SDK)
+- Optional: `ffmpeg` on `PATH` (or default winget install locations) for audio/video conversion in Converter
 
-### Running and Building
+Run Tauri commands from **PowerShell** (in Git Bash, `/usr/bin/link` shadows the MSVC linker):
 
-```bash
+```powershell
 npm install
-npm run dev        # Run browser preview with mock desktop
-npm run tauri dev  # Run the native desktop app (run from PowerShell)
-npm run typecheck  # Run TypeScript type check
+npm run dev                  # Browser preview with mock desktop
+npm run tauri dev            # Native desktop app
+npm run typecheck            # TypeScript type check
+npm run build                # Build frontend bundle
+npm run tauri build          # Build per-user NSIS installer
+npx tauri build --no-bundle  # Standalone executable: src-tauri/target/release/notch.exe
 ```
 
-To build a standalone executable:
+The NSIS installer uses `currentUser` install mode and is unsigned, so Windows SmartScreen will show a warning on first run. There is no auto-update.
 
-```bash
-npx tauri build --no-bundle   # Output executable: src-tauri/target/release/notch.exe
-```
+## Known limitations
 
-> [!IMPORTANT]
-> Always run Tauri commands from **PowerShell**. In Git Bash, `/usr/bin/link` shadows the MSVC linker and causes native compilation to fail.
+- Browser fullscreen (`F11`) is not detected as fullscreen.
+- The slim line is not shown over exclusive fullscreen games.
+- Task Manager can cover the notch.
+- Store apps cannot be added to Launchpad.
+- Lyrics depend on LRCLIB coverage and the media player's reported timing.
+- Japanese romaji conversion is approximate: particles come out as `"ha"` and `"wo"`.
 
 ## License
 
-[GPL-3.0](LICENSE). You may use, study, change and share this project, also commercially, but any version you distribute must stay open source under the same license and keep the copyright notice.
+GPL-3.0, see [LICENSE](LICENSE).
+
+Author: [Jacinth-T](https://github.com/Jacinth-T)
+
+## Credits
+
+- Akari Notch is based on [L4-Windows-NotchBar](https://github.com/Linux5Real/L4-Windows-NotchBar) by Linux5Real (GPL-3.0). This project has been modified substantially.
+- `kakasi` (GPL-3.0) for Japanese lyric romanization.
+- [LRCLIB](https://lrclib.net) (`lrclib.net`) as the synced lyrics source.
+- Bundled fonts Audiowide and Oxanium (SIL OFL 1.1, via `@fontsource/audiowide` and `@fontsource-variable/oxanium`), Inter Variable (`@fontsource-variable/inter`), and Phosphor Icons (`@phosphor-icons/react`).

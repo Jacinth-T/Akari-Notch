@@ -14,15 +14,15 @@ import { findTab } from "../../notch/tabs";
 import { MIXER_MAX_ROWS, MIXER_ROW, MixerList, MixerToggle, useMixer } from "./Mixer";
 import { Equalizer } from "./Equalizer";
 
-/** Body line-height (18 px) + vertical padding (2 × 2 px) inside the lyrics clip box. */
-const LYRICS_BOX_H = 18 + 4;
+/** Body line-height (18 px) + vertical clearance (8 px) inside the 28 px bottom row. */
+const LYRICS_BOX_H = 18 + 8;
 /** Vertical roll distance in px (matches clip box height so lines clear the edge). */
 const ROLL = LYRICS_BOX_H;
 /** 1 = new line enters from below and old line exits upward; -1 reverses both. */
 const LYRICS_ROLL_DIR = 1;
 
 /*
- * Compact layout (base height 220 px: 36 header + 136 body + 48 dock):
+ * Compact layout (base height 212 px: 36 header + 128 body + 48 dock):
  *   [Cover] Title / Artist   [⏮ ⏯ ⏭] [EQ]     ← cover+title opens the playing app
  *   0:52 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -3:10
  *   Lyrics     centred lyric line         [⌄]
@@ -48,7 +48,7 @@ export function NowPlayingView() {
   if (!np) return <Empty />;
 
   return (
-    <div className="flex h-full flex-col px-5 pt-1 pb-2">
+    <div className="flex h-full flex-col px-5 pt-1">
       <div className="flex items-center gap-3">
         <button
           onClick={() => void media.openSource()}
@@ -77,15 +77,15 @@ export function NowPlayingView() {
       <div className="mt-2 grid h-7 grid-cols-[64px_minmax(0,1fr)_64px] items-center gap-2.5">
         <div className="relative min-w-0">
           <AnimatePresence mode="popLayout" initial={false}>
-            <motion.span
+            <motion.div
               key={showLyrics && hasLyrics ? "lyrics" : "mixer"}
-              className="block whitespace-nowrap text-caption text-label-2"
+              className="whitespace-nowrap text-footnote leading-5 text-label-2"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1, transition: fade }}
               exit={{ opacity: 0, transition: fade }}
             >
               {showLyrics && hasLyrics ? "Lyrics" : "Mixer"}
-            </motion.span>
+            </motion.div>
           </AnimatePresence>
         </div>
         <div className="relative min-w-0 overflow-hidden" style={{ height: LYRICS_BOX_H }}>
@@ -94,7 +94,7 @@ export function NowPlayingView() {
               {lyric && (
                 <motion.div
                   key={lyric.key}
-                  className="flex h-full w-full items-center py-[2px]"
+                  className="flex h-full w-full items-center"
                   initial={{ y: ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)" }}
                   animate={{ y: 0, opacity: 1, filter: "blur(0px)", transition: lyricsRoll }}
                   exit={{ y: -ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)", transition: lyricsRoll }}

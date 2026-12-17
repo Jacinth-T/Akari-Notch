@@ -53,10 +53,11 @@ export function LyricScroll(props: {
     if (!viewport || !measure) return;
 
     const sync = () => {
-      const vw = viewport.clientWidth;
+      const vw = viewport.getBoundingClientRect().width;
       const tw = measure.getBoundingClientRect().width;
-      const diff = vw > 0 ? Math.max(0, tw - vw) : 0;
-      setOverflowPx((prev) => (Math.abs(prev - diff) < 0.5 ? prev : diff));
+      const raw = vw > 0 ? tw - vw : 0;
+      const diff = raw > 0.5 ? Math.ceil(raw) : 0;
+      setOverflowPx((prev) => (prev === diff ? prev : diff));
     };
 
     sync();
@@ -128,7 +129,7 @@ export function LyricScroll(props: {
     return () => window.clearTimeout(id);
   }, [props.playing, canScroll, overflowPx, available, props.text]);
 
-  const textStyle = `px-0.5 text-body text-label ${props.romanized ? "italic" : ""}`;
+  const textStyle = `px-1 text-body text-label ${props.romanized ? "italic" : ""}`;
 
   return (
     <div

@@ -58,7 +58,7 @@ export interface NotchTab {
 
 export const tabs: NotchTab[] = [
   { id: "overview", label: "Overview", icon: SquaresFour, size: { w: 520, h: 252 }, View: OverviewView },
-  { id: "media", label: "Now Playing", icon: MusicNotesSimple, size: { w: 520, h: 220 }, View: NowPlayingView },
+  { id: "media", label: "Now Playing", icon: MusicNotesSimple, size: { w: 520, h: 212 }, View: NowPlayingView },
   { id: "timer", label: "Timer", icon: Timer, size: { w: 520, h: 192 }, View: TimerView },
   { id: "todos", label: "To-Dos", icon: CheckCircle, size: { w: 520, h: 276 }, View: TodosView },
   { id: "notes", label: "Note", icon: NotePencil, size: { w: 520, h: 260 }, View: NotesView },
