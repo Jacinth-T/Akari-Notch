@@ -98,7 +98,7 @@ export function ClipboardView() {
   if (all.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-0.5 pb-2">
-        <span className="text-body text-label-2">{t("Noch nichts kopiert")}</span>
+        <span className="font-heading text-body text-label-2">{t("Noch nichts kopiert")}</span>
         <span className="text-caption text-label-3">{t("Text, Links, Bilder und Dateien erscheinen hier")}</span>
       </div>
     );
@@ -124,7 +124,7 @@ export function ClipboardView() {
         className="flex shrink-0 gap-2 overflow-x-auto px-4 pt-1 [scrollbar-width:none]"
         style={{ height: ROW_H, maskImage: "linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 24px), transparent)" }}
       >
-        {items.length === 0 && <div className="flex w-full items-center justify-center text-body text-label-3">{t("Nichts in dieser Kategorie")}</div>}
+        {items.length === 0 && <div className="flex w-full items-center justify-center font-heading text-body text-label-3">{t("Nichts in dieser Kategorie")}</div>}
         <AnimatePresence initial={false} mode="popLayout">
           {items.map((item) => (
             <motion.div
@@ -302,7 +302,7 @@ function Body({ item }: { item: ClipItem }) {
       return (
         <div className="relative min-w-0">
           {!item.thumbnail && <FileIcon size={26} weight="duotone" className="mb-1.5 text-label-2" />}
-          <p className="line-clamp-2 text-footnote font-medium text-label [overflow-wrap:anywhere]">{names[0]}</p>
+          <p className="line-clamp-2 font-sans text-footnote font-medium text-label [overflow-wrap:anywhere]">{names[0]}</p>
           {names.length > 1 && <p className="text-caption text-label-3">{t("+{n} weitere", { n: names.length - 1 })}</p>}
         </div>
       );
@@ -311,13 +311,13 @@ function Body({ item }: { item: ClipItem }) {
       const { host, rest } = splitUrl(item.text);
       return (
         <div className="relative min-w-0">
-          <p className="truncate text-footnote font-semibold text-link">{host}</p>
-          {rest && <p className="line-clamp-2 text-caption text-label-3 [overflow-wrap:anywhere]">{rest}</p>}
+          <p className="truncate font-sans text-footnote font-semibold text-link">{host}</p>
+          {rest && <p className="line-clamp-2 font-sans text-caption text-label-3 [overflow-wrap:anywhere]">{rest}</p>}
         </div>
       );
     }
     default:
-      return <p className="relative line-clamp-3 text-footnote text-label-2 [overflow-wrap:anywhere]">{item.text}</p>;
+      return <p className="relative line-clamp-3 font-sans text-footnote text-label-2 [overflow-wrap:anywhere]">{item.text}</p>;
   }
 }
 

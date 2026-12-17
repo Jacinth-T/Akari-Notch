@@ -356,7 +356,7 @@ function List(props: {
             />
           )
         ) : items.length === 0 ? (
-          <div className="flex h-full items-center justify-center text-body text-label-3">{t("Nichts gefunden")}</div>
+          <div className="flex h-full items-center justify-center font-heading text-body text-label-3">{t("Nichts gefunden")}</div>
         ) : props.kind === "password" ? (
           items.map((item, i) => <PasswordRow key={item.id} item={item} index={i} run={props.run} onEdit={() => props.onEdit(item)} />)
         ) : (
@@ -469,14 +469,14 @@ function PasswordRow(props: { item: VaultItem; index: number; run: (a: () => Pro
     <Row index={props.index}>
       <Monogram name={item.name} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-body text-label">{item.name}</div>
+        <div className="truncate font-sans text-body text-label">{item.name}</div>
         <div className="truncate text-caption text-label-3">
           {feedback ? (
             <Copied text={feedback} />
           ) : shown !== null ? (
-            <span className="tabular tracking-wide text-label select-text">{shown}</span>
+            <span className="tabular font-sans tracking-wide text-label select-text">{shown}</span>
           ) : (
-            item.username || t("Kein Benutzername")
+            <span className={item.username ? "font-sans" : undefined}>{item.username || t("Kein Benutzername")}</span>
           )}
         </div>
       </div>
@@ -561,8 +561,8 @@ function TotpRow(props: { item: VaultItem; index: number; code: string | null; l
     <Row index={props.index} onClick={copy} label={t("{name}: Code kopieren", { name: item.name })}>
       <Monogram name={item.name} />
       <div className="min-w-0 flex-1">
-        <div className="truncate text-body text-label">{item.name}</div>
-        <div className="truncate text-caption text-label-3">{feedback ? <Copied text={feedback} /> : item.username || " "}</div>
+        <div className="truncate font-sans text-body text-label">{item.name}</div>
+        <div className="truncate text-caption text-label-3">{feedback ? <Copied text={feedback} /> : <span className={item.username ? "font-sans" : undefined}>{item.username || " "}</span>}</div>
       </div>
       <div className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
         <RowIcon

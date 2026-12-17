@@ -340,7 +340,7 @@ function Header({ tabId, title, onDragStart }: { tabId: string; title: string; o
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.h2
             key={title}
-            className="truncate text-title font-semibold"
+            className="truncate font-heading text-title font-semibold"
             initial={{ opacity: 0, filter: "blur(4px)" }}
             animate={{ opacity: 1, filter: "blur(0px)", transition: content.enter }}
             exit={{ opacity: 0, filter: "blur(4px)", transition: content.exit }}

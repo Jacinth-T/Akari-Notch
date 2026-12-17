@@ -79,7 +79,7 @@ export function PinEntry(props: {
         </div>
       )}
       <div>
-        <div className="text-body font-medium text-label">{props.title}</div>
+        <div className="font-heading text-body font-medium text-label">{props.title}</div>
         {props.hint && <div className="mt-0.5 max-w-72 text-caption text-label-3">{props.hint}</div>}
       </div>
 

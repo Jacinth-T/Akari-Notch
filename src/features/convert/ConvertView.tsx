@@ -143,7 +143,7 @@ function FilesPanel() {
         transition={springs.snappy}
       >
         <UploadSimple size={22} weight="bold" className={dragging ? "text-label" : "text-label-3"} />
-        <span className="text-body text-label-2">{dragging ? t("Loslassen zum Umwandeln") : t("Bilder, Audio, Video, Dokumente oder Tabellen hierher ziehen")}</span>
+        <span className="font-heading text-body text-label-2">{dragging ? t("Loslassen zum Umwandeln") : t("Bilder, Audio, Video, Dokumente oder Tabellen hierher ziehen")}</span>
         <PasteHint nothing={nothing} />
       </motion.div>
     );

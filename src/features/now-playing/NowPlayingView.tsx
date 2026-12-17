@@ -258,7 +258,7 @@ function IconButton(props: { label: string; onClick: () => void; children: React
 
 function Empty() {
   return (
-    <div className="flex h-full items-center justify-center text-body text-label-3">{t("Gerade läuft nichts")}</div>
+    <div className="flex h-full items-center justify-center font-heading text-body text-label-3">{t("Gerade läuft nichts")}</div>
   );
 }
 

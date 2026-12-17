@@ -27,7 +27,7 @@ export function NotesView() {
           window.clearTimeout(timer.current);
           timer.current = window.setTimeout(() => setSaved(false), 1200);
         }}
-        className="flex-1 resize-none rounded-[12px] bg-fill-1 px-3 py-2.5 text-body text-label outline-none [scrollbar-width:none] placeholder:text-label-4"
+        className="flex-1 resize-none rounded-[12px] bg-fill-1 px-3 py-2.5 font-sans text-body text-label outline-none [scrollbar-width:none] placeholder:text-label-4"
       />
       <div className="mt-1.5 flex h-4 items-center justify-between px-1 text-caption text-label-3">
         <span className="tabular">{words} {words === 1 ? t("Wort") : t("Wörter")}</span>

@@ -1079,7 +1079,7 @@ function EntryForm({
   return (
     <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-y-auto pt-1 pb-1 [scrollbar-width:none]">
       <div className="flex flex-col gap-2">
-        <div className="text-footnote font-semibold text-label">
+        <div className="font-heading text-footnote font-semibold text-label">
           {isEditing ? t("App bearbeiten") : t("Neue App hinzufügen")}
         </div>
         <FormRow label={t("Titel")}>

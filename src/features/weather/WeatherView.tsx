@@ -50,7 +50,7 @@ export function WeatherView() {
             <PlaceSearch onDone={() => setSearching(false)} canCancel={!!place} />
           </motion.div>
         ) : error ? (
-          <motion.div key="error" className="flex h-full items-center justify-center text-body text-label-3" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={fade}>
+          <motion.div key="error" className="flex h-full items-center justify-center font-heading text-body text-label-3" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={fade}>
             {t("Wetter gerade nicht erreichbar")}
           </motion.div>
         ) : !data || !place ? (

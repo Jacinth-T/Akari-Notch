@@ -65,7 +65,7 @@ function Stat({ label, value }: { label: string; value: number | null }) {
   return (
     <span className="flex items-baseline gap-1">
       <span className="text-caption font-medium text-label-3">{label}</span>
-      <span className="tabular w-[30px] text-right text-footnote font-semibold transition-colors duration-300" style={{ color: levelColor(value ?? 0) }}>
+      <span className="tabular w-8 text-right text-footnote font-semibold transition-colors duration-300" style={{ color: levelColor(value ?? 0) }}>
         {value === null ? "–" : `${Math.round(value)}%`}
       </span>
     </span>

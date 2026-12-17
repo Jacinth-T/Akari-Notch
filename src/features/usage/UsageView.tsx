@@ -105,7 +105,7 @@ export function UsageView() {
         >
           <div className="mb-2 flex items-center gap-1.5">
             <BrandLogo id={p.id} size={14} className="shrink-0 text-label" />
-            <span className="text-footnote font-semibold text-label">{brandName[p.id]}</span>
+            <span className="font-heading text-footnote font-semibold text-label">{brandName[p.id]}</span>
             {p.plan && <span className="truncate rounded-full bg-fill-2 px-1.5 text-caption text-label-2">{p.plan}</span>}
           </div>
           {!p.windows ? (

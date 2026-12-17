@@ -49,7 +49,7 @@ export function HelloPrompt(props: { onUnlocked: () => Promise<void>; onCancel: 
         </div>
       )}
       <div>
-        <div className="text-body font-medium text-label">{t("Mit Windows Hello entsperren")}</div>
+        <div className="font-heading text-body font-medium text-label">{t("Mit Windows Hello entsperren")}</div>
         <div className="mt-0.5 h-4 text-caption">
           {error ? <span className="text-red">{error}</span> : <span className="text-label-3">{t("Gesicht, Finger oder Windows-PIN bestätigen")}</span>}
         </div>

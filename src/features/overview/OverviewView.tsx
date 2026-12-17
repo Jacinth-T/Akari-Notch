@@ -160,7 +160,7 @@ function Activity() {
         ) : (
           <motion.div
             key="idle"
-            className="absolute inset-0 flex items-center justify-center text-footnote text-label-3"
+            className="absolute inset-0 flex items-center justify-center font-heading text-footnote text-label-3"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1, transition: content.enter }}
             exit={{ opacity: 0, transition: content.exit }}

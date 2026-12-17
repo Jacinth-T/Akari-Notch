@@ -62,7 +62,7 @@ export function ShelfView() {
           transition={springs.snappy}
         >
           <Tray size={22} weight="bold" className={dragging ? "text-label" : "text-label-3"} />
-          <span className="text-body text-label-2">{dragging ? t("Loslassen zum Ablegen") : t("Dateien hierher ziehen")}</span>
+          <span className="font-heading text-body text-label-2">{dragging ? t("Loslassen zum Ablegen") : t("Dateien hierher ziehen")}</span>
           <PasteHint nothing={nothing} />
         </motion.div>
       </div>

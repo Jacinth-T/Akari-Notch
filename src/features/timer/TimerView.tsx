@@ -54,7 +54,7 @@ function FinishedView() {
         ) : (
           <CheckCircle size={15} weight="fill" />
         )}
-        {t(s.mode === "focus" ? "Fokus abgelaufen" : "Pause abgelaufen")}
+        <span className="font-heading">{t(s.mode === "focus" ? "Fokus abgelaufen" : "Pause abgelaufen")}</span>
         <span className="font-medium text-label-3">· {formatClock(s.duration)}</span>
       </div>
       <div className="flex items-center gap-4">

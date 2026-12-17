@@ -363,7 +363,7 @@ export function AppsView() {
       {/* Results / Sections List */}
       <div className="flex-1 overflow-y-auto min-h-0 [scrollbar-width:none]">
         {allSelectable.length === 0 ? (
-          <div className="flex h-24 items-center justify-center text-footnote text-label-3">
+          <div className="flex h-24 items-center justify-center font-heading text-footnote text-label-3">
             {t("Keine Apps gefunden")}
           </div>
         ) : query.trim() ? (
@@ -390,7 +390,7 @@ export function AppsView() {
           <div className="flex flex-col gap-2">
             {pinnedSection.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-caption font-semibold tracking-wider text-label-3 uppercase">
+                <div className="px-2.5 py-1 font-heading text-caption font-semibold tracking-wider text-label-3 uppercase">
                   {t("Angepinnt")}
                 </div>
                 <div className="flex flex-col gap-0.5">
@@ -418,7 +418,7 @@ export function AppsView() {
 
             {recentSection.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-caption font-semibold tracking-wider text-label-3 uppercase">
+                <div className="px-2.5 py-1 font-heading text-caption font-semibold tracking-wider text-label-3 uppercase">
                   {t("Zuletzt geöffnet")}
                 </div>
                 <div className="flex flex-col gap-0.5">
@@ -446,7 +446,7 @@ export function AppsView() {
 
             {addedSection.length > 0 && (
               <div>
-                <div className="px-2.5 py-1 text-caption font-semibold tracking-wider text-label-3 uppercase">
+                <div className="px-2.5 py-1 font-heading text-caption font-semibold tracking-wider text-label-3 uppercase">
                   {t("Hinzugefügt")}
                 </div>
                 <div className="flex flex-col gap-0.5">

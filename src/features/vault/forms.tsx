@@ -79,10 +79,10 @@ export function PasswordForm(props: {
       )}
       <Group>
         <Row label={t("Name")}>
-          <TextField value={name} onChange={setName} placeholder={t("z. B. GitHub")} width={FIELD} onSubmit={save} autoFocus={!props.item} />
+          <TextField value={name} onChange={setName} placeholder={t("z. B. GitHub")} width={FIELD} inputClassName="font-sans" onSubmit={save} autoFocus={!props.item} />
         </Row>
         <Row label={t("Benutzername / E-Mail")}>
-          <TextField value={username} onChange={setUsername} placeholder={t("optional")} width={FIELD} onSubmit={save} />
+          <TextField value={username} onChange={setUsername} placeholder={t("optional")} width={FIELD} inputClassName="font-sans" onSubmit={save} />
         </Row>
         <Row label={t("Passwort")}>
           <div className="flex items-center gap-1">
@@ -96,6 +96,7 @@ export function PasswordForm(props: {
               revealed={generated}
               placeholder={t("Eingeben oder erzeugen")}
               width="w-[266px]"
+              inputClassName="font-sans"
               onSubmit={save}
             />
             <button
@@ -215,7 +216,7 @@ export function TotpForm(props: { onDone: () => void; run: (action: () => Promis
           </AnimatePresence>
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-body text-label">{scan ? t("QR-Code erkannt") : t("QR-Code mit Strg+V einfügen")}</div>
+          <div className="truncate font-heading text-body text-label">{scan ? t("QR-Code erkannt") : t("QR-Code mit Strg+V einfügen")}</div>
           <div className="truncate text-caption text-label-3">
             {error ? (
               <span className="text-red">{error}</span>
@@ -237,15 +238,15 @@ export function TotpForm(props: { onDone: () => void; run: (action: () => Promis
 
       <Group>
         <Row label={t("Name")} hint={scan?.issuer ? t("Vorschlag: {name}", { name: scan.issuer }) : undefined}>
-          <TextField value={name} onChange={setName} placeholder={t("z. B. GitHub")} width={FIELD} onSubmit={() => void save()} />
+          <TextField value={name} onChange={setName} placeholder={t("z. B. GitHub")} width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
         </Row>
         {!scan && (
           <>
             <Row label={t("Schlüssel")}>
-              <TextField value={secret} onChange={setSecret} secret placeholder={t("Base32 oder otpauth://")} width={FIELD} onSubmit={() => void save()} />
+              <TextField value={secret} onChange={setSecret} secret placeholder={t("Base32 oder otpauth://")} width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
             </Row>
             <Row label={t("Konto")}>
-              <TextField value={account} onChange={setAccount} placeholder={t("optional")} width={FIELD} onSubmit={() => void save()} />
+              <TextField value={account} onChange={setAccount} placeholder={t("optional")} width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
             </Row>
           </>
         )}

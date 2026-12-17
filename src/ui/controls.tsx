@@ -116,7 +116,7 @@ export function Group({
   return (
     <section id={id} className="scroll-mt-2">
       {title && (
-        <h3 className="mb-1 px-3 text-caption font-medium tracking-wide text-label-3 uppercase">
+        <h3 className="mb-1 px-3 font-heading text-caption font-medium tracking-wide text-label-3 uppercase">
           {title}
         </h3>
       )}
@@ -135,6 +135,7 @@ export function TextField(props: {
   secret?: boolean;
   onSubmit?: () => void;
   width?: string;
+  inputClassName?: string;
   /** Shows a secret from outside (e.g. right after generating a password). */
   revealed?: boolean;
   autoFocus?: boolean;
@@ -161,7 +162,7 @@ export function TextField(props: {
         }}
         onChange={(e) => props.onChange(e.target.value)}
         onKeyDown={(e) => e.key === "Enter" && props.onSubmit?.()}
-        className="min-w-0 flex-1 bg-transparent text-footnote text-label outline-none placeholder:text-label-4"
+        className={`min-w-0 flex-1 bg-transparent text-footnote text-label outline-none placeholder:text-label-4 ${props.inputClassName ?? ""}`}
       />
       {props.secret && props.value && (
         <button
@@ -250,7 +251,7 @@ export function Empty(props: {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-1 px-6 pb-2 text-center">
       {I && <I size={22} weight="duotone" className="mb-1 text-label-3" />}
-      <span className="text-body text-label-2">{props.title}</span>
+      <span className="font-heading text-body text-label-2">{props.title}</span>
       {props.text && (
         <span className="max-w-72 text-caption text-label-3">{props.text}</span>
       )}

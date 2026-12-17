@@ -53,7 +53,7 @@ export function TodosView() {
 
       <div className="-mx-1 mt-1.5 flex-1 overflow-y-auto px-1 [scrollbar-width:none]">
         {items.length === 0 && (
-          <div className="flex h-full items-center justify-center text-body text-label-3">{t("Alles erledigt")}</div>
+          <div className="flex h-full items-center justify-center font-heading text-body text-label-3">{t("Alles erledigt")}</div>
         )}
         <AnimatePresence initial={false}>
           {sorted.map((todo) => (

@@ -117,7 +117,7 @@ export function AskView() {
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none]">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3">
-            <span className="text-body text-label-2">{t("Frag etwas oder nutze die Zwischenablage")}</span>
+            <span className="font-heading text-body text-label-2">{t("Frag etwas oder nutze die Zwischenablage")}</span>
             <div className="flex gap-1.5">
               {quick.map((q) => (
                 <button
@@ -180,7 +180,7 @@ export function AskView() {
               void send(draft);
             }
           }}
-          className="max-h-[54px] min-h-[18px] flex-1 resize-none bg-transparent py-0.5 text-body text-label outline-none [scrollbar-width:none] placeholder:text-label-4"
+          className="max-h-[54px] min-h-[18px] flex-1 resize-none bg-transparent font-sans py-0.5 text-body text-label outline-none [scrollbar-width:none] placeholder:text-label-4"
         />
         {streaming ? (
           <button type="button" aria-label={t("Stopp")} onClick={() => abort.current?.abort()} className="pressable flex size-6 shrink-0 items-center justify-center rounded-full bg-fill-3 text-label">
@@ -213,7 +213,7 @@ function Bubble({ message, streaming }: { message: ChatMessage; streaming: boole
       transition={content.enter}
     >
       <div
-        className={`relative max-w-[85%] text-body whitespace-pre-wrap ${
+        className={`relative max-w-[85%] font-sans text-body whitespace-pre-wrap ${
           user ? "rounded-[14px] rounded-br-[4px] bg-fill-2 px-3 py-1.5 text-label" : "px-1 text-label-2"
         }`}
       >

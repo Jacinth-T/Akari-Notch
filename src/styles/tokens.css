@@ -64,4 +64,6 @@
 @theme inline {
   --color-accent: var(--accent);
   --font-clock: var(--clock-font);
+  --font-body: var(--body-font);
+  --font-heading: var(--heading-font);
 }
