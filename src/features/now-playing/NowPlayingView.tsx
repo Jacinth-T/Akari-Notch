@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform } from "motion/react";
 import { ArrowUpRight, MusicNoteSimple, Pause, Play, SkipBack, SkipForward } from "@phosphor-icons/react";
-import { artwork as artworkSwap, content, lyricsRoll, springs } from "../../design/motion";
+import { artwork as artworkSwap, content, fade, lyricsRoll, springs } from "../../design/motion";
 import { useSmoothArtwork } from "./artwork";
 import { useLyrics } from "./lyrics";
 import { livePosition, media, useNowPlaying, type NowPlaying } from "../../platform/media";
@@ -15,19 +15,16 @@ import { t } from "../../i18n";
 
 /** Body line-height (18 px) + vertical padding (2 × 2 px) inside the lyrics clip box. */
 const LYRICS_BOX_H = 18 + 4;
-/** Extra height when lyrics are shown: mt-2 (8 px) + clip box height (22 px). */
-const LYRICS_ROW = 8 + LYRICS_BOX_H;
 /** Vertical roll distance in px (matches clip box height so lines clear the edge). */
 const ROLL = LYRICS_BOX_H;
 /** 1 = new line enters from below and old line exits upward; -1 reverses both. */
 const LYRICS_ROLL_DIR = 1;
 
 /*
- * Layout like the expanded Dynamic Island:
- *   [Cover] Title / Artist                   [EQ]     ← click: open the playing app
- *   0:52 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -3:10
- *                   ⏮      ⏯      ⏭               [⌄]
- *   (optional synced lyric line)
+ * Compact layout (base height 220 px: 36 header + 136 body + 48 dock):
+ *   [Cover] Title / Artist   [⏮ ⏯ ⏭] [EQ]     ← cover+title opens the playing app
+ *   0:52 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -3:10
+ *   Lyrics     centred lyric line         [⌄]
  *   (mixer list, the notch grows down)
  */
 export function NowPlayingView() {
@@ -40,17 +37,11 @@ export function NowPlayingView() {
 
   // The mixer grows the notch by its rows (at most MIXER_MAX_ROWS, then it scrolls).
   const rows = Math.min(MIXER_MAX_ROWS, (mix.system ? 1 : 0) + Math.max(1, mix.apps.length));
-  const lyricsExtra = showLyrics && hasLyrics ? LYRICS_ROW : 0;
   useEffect(() => {
+    if (!mixerOpen || !np) return requestSize("media", null);
     const base = findTab("media")!.size;
-    if (mixerOpen && np) {
-      requestSize("media", { w: base.w, h: base.h + lyricsExtra + rows * MIXER_ROW + 14 });
-    } else if (lyricsExtra > 0) {
-      requestSize("media", { w: base.w, h: base.h + lyricsExtra });
-    } else {
-      requestSize("media", null);
-    }
-  }, [mixerOpen, rows, !!np, lyricsExtra]);
+    requestSize("media", { w: base.w, h: base.h + rows * MIXER_ROW + 14 });
+  }, [mixerOpen, rows, !!np]);
   useEffect(() => () => requestSize("media", null), []);
 
   if (!np) return <Empty />;
@@ -78,20 +69,26 @@ export function NowPlayingView() {
             </AnimatePresence>
           </div>
         </button>
+        <Controls playing={np.isPlaying} />
         <Equalizer playing={np.isPlaying} height={16} />
       </div>
       <Progress np={np} />
-      <div className="mt-2 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-        <div />
-        <Controls playing={np.isPlaying} />
-        <div className="flex min-w-0 justify-end">
-          <MixerToggle open={mixerOpen} onToggle={() => setMixerOpen((o) => !o)} />
+      <div className="mt-2 grid h-7 grid-cols-[64px_minmax(0,1fr)_64px] items-center gap-2.5">
+        <div className="relative min-w-0">
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.span
+              key={showLyrics && hasLyrics ? "lyrics" : "mixer"}
+              className="block whitespace-nowrap text-caption text-label-2"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1, transition: fade }}
+              exit={{ opacity: 0, transition: fade }}
+            >
+              {showLyrics && hasLyrics ? t("Songtexte") : t("Mixer")}
+            </motion.span>
+          </AnimatePresence>
         </div>
-      </div>
-      {showLyrics && hasLyrics && (
-        <div className="mt-2 flex items-center gap-2.5" style={{ height: LYRICS_BOX_H }}>
-          <span className="shrink-0 whitespace-nowrap text-caption text-label-2">{t("Songtexte")}</span>
-          <div className="relative h-full min-w-0 flex-1 overflow-hidden">
+        <div className="relative min-w-0 overflow-hidden" style={{ height: LYRICS_BOX_H }}>
+          {showLyrics && hasLyrics && (
             <AnimatePresence mode="popLayout" initial={false}>
               {lyric && (
                 <motion.div
@@ -105,10 +102,12 @@ export function NowPlayingView() {
                 </motion.div>
               )}
             </AnimatePresence>
-          </div>
-          <span aria-hidden className="invisible shrink-0 whitespace-nowrap text-caption">{t("Songtexte")}</span>
+          )}
         </div>
-      )}
+        <div className="justify-self-end">
+          <MixerToggle open={mixerOpen} onToggle={() => setMixerOpen((o) => !o)} />
+        </div>
+      </div>
       <AnimatePresence>{mixerOpen && <MixerList key="mixer" data={mix} />}</AnimatePresence>
     </div>
   );
@@ -260,11 +259,11 @@ function Progress({ np }: { np: NowPlaying }) {
 
 function Controls({ playing }: { playing: boolean }) {
   return (
-    <div className="flex items-center justify-center gap-6">
+    <div className="flex shrink-0 items-center gap-1">
       <IconButton label={t("Zurück")} onClick={media.previous}>
-        <SkipBack size={20} weight="fill" />
+        <SkipBack size={16} weight="fill" />
       </IconButton>
-      <IconButton label={playing ? t("Pause") : t("Abspielen")} onClick={media.toggle}>
+      <IconButton size="md" label={playing ? t("Pause") : t("Abspielen")} onClick={media.toggle}>
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
             key={playing ? "pause" : "play"}
@@ -274,23 +273,25 @@ function Controls({ playing }: { playing: boolean }) {
             exit={{ opacity: 0, transform: "scale(0.6)", filter: "blur(3px)" }}
             transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
           >
-            {playing ? <Pause size={26} weight="fill" /> : <Play size={26} weight="fill" />}
+            {playing ? <Pause size={20} weight="fill" /> : <Play size={20} weight="fill" />}
           </motion.span>
         </AnimatePresence>
       </IconButton>
       <IconButton label={t("Weiter")} onClick={media.next}>
-        <SkipForward size={20} weight="fill" />
+        <SkipForward size={16} weight="fill" />
       </IconButton>
     </div>
   );
 }
 
-function IconButton(props: { label: string; onClick: () => void; children: React.ReactNode }) {
+function IconButton(props: { label: string; size?: "sm" | "md"; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
       aria-label={props.label}
       onClick={props.onClick}
-      className="pressable pressable-fill flex size-10 items-center justify-center rounded-full text-label"
+      className={`pressable pressable-fill flex items-center justify-center rounded-full text-label ${
+        props.size === "md" ? "size-9" : "size-8"
+      }`}
     >
       {props.children}
     </button>
