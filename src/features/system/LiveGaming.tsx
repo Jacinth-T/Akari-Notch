@@ -1,7 +1,6 @@
 import { motion } from "motion/react";
 import { LockSimple, SignOut } from "@phosphor-icons/react";
 import { content } from "../../design/motion";
-import { t } from "../../i18n";
 import { fps, useFpsPolling } from "./gaming";
 import { levelColor } from "./SystemView";
 import { system, useSystemShown } from "./store";
@@ -56,8 +55,8 @@ export function LiveGaming() {
 }
 
 function hint(error: string | null): string | undefined {
-  if (error === "no-admin") return t("FPS freischalten: Einstellungen → Darstellung");
-  if (error === "relogin") return t("Einmal ab- und wieder anmelden, dann laufen die FPS");
+  if (error === "no-admin") return "Unlock FPS: Settings → Display";
+  if (error === "relogin") return "Sign out and back in once, then FPS work";
   return undefined;
 }
 

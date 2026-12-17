@@ -14,8 +14,7 @@ import { ARTWORK_LAYOUT_ID } from "../now-playing/NowPlayingView";
 import { formatClock, timer, useRemaining } from "../timer/store";
 import { describe, useForecast } from "../weather/store";
 import { settings } from "../../settings/store";
-import { formatTemp, formatTimeParts } from "../../lib/format";
-import { locale, t } from "../../i18n";
+import { formatTemp, formatTimeParts, LOCALE } from "../../lib/format";
 
 /*
  *   14:32                                    ☀ 18°
@@ -32,7 +31,7 @@ export function OverviewView() {
   return (
     <div className="flex h-full flex-col gap-2.5 px-4 pt-1 pb-3">
       <HeaderActions>
-        <HeaderButton label={presenting ? t("Präsentationsmodus beenden") : t("Präsentationsmodus")} active={presenting} onClick={togglePresentation}>
+        <HeaderButton label={presenting ? "End presentation mode" : "Presentation mode"} active={presenting} onClick={togglePresentation}>
           {presenting ? <EyeSlash size={14} weight="fill" /> : <Eye size={14} weight="bold" />}
         </HeaderButton>
       </HeaderActions>
@@ -61,7 +60,7 @@ function Header() {
   const place = settings.use().weather;
   const weather = forecast && forecast !== "error" ? describe(forecast.current.code, forecast.current.day) : null;
   const { time, period } = formatTimeParts(now);
-  const date = new Intl.DateTimeFormat(locale(), { weekday: "long", day: "numeric", month: "long" }).format(now);
+  const date = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric", month: "long" }).format(now);
 
   return (
     <div className="flex items-end justify-between">
@@ -72,7 +71,7 @@ function Header() {
         </div>
         <div className="mt-1 text-footnote text-label-3">{date}</div>
       </div>
-      <button onClick={() => navigate("weather")} className="pressable flex flex-col items-end text-right" title={t("Wetter öffnen")}>
+      <button onClick={() => navigate("weather")} className="pressable flex flex-col items-end text-right" title="Open weather">
         <AnimatePresence mode="popLayout" initial={false}>
           {weather && forecast && forecast !== "error" ? (
             <motion.div
@@ -89,7 +88,7 @@ function Header() {
           )}
         </AnimatePresence>
         <div className="mt-1 max-w-[220px] truncate text-footnote text-label-3">
-          {place ? `${place.name}${weather ? ` · ${weather.text}` : ""}` : t("Ort wird erkannt …")}
+          {place ? `${place.name}${weather ? ` · ${weather.text}` : ""}` : "Detecting location …"}
         </div>
       </button>
     </div>
@@ -110,8 +109,8 @@ function Activity() {
       key: "timer",
       tab: "timer",
       icon: <Timer size={18} weight="bold" className={tm.mode === "focus" ? "text-orange" : "text-green"} />,
-      title: tm.finished ? t(tm.mode === "focus" ? "Fokus abgelaufen" : "Pause abgelaufen") : t(tm.mode === "focus" ? "Fokus" : "Pause"),
-      detail: tm.finished ? t("Zum Schließen öffnen") : t("noch {time}", { time: formatClock(remaining) }),
+      title: tm.finished ? (tm.mode === "focus" ? "Focus finished" : "Break finished") : (tm.mode === "focus" ? "Focus" : "Break"),
+      detail: tm.finished ? "Open to dismiss" : `${formatClock(remaining)} left`,
     };
   } else if (call) {
     item = {
@@ -119,7 +118,7 @@ function Activity() {
       tab: "discord",
       icon: <DiscordLogo size={18} weight="fill" className="text-label" />,
       title: call.channelName,
-      detail: [call.guildName, t(call.members.length === 1 ? "{n} Person" : "{n} Personen", { n: call.members.length })].filter(Boolean).join(" · "),
+      detail: [call.guildName, call.members.length === 1 ? "1 person" : `${call.members.length} people`].filter(Boolean).join(" · "),
       trailing: <Equalizer playing={call.members.some((m) => m.speaking)} tint="bg-green" />,
     };
   } else if (np) {
@@ -165,7 +164,7 @@ function Activity() {
             animate={{ opacity: 1, transition: content.enter }}
             exit={{ opacity: 0, transition: content.exit }}
           >
-            {t("Gerade läuft nichts")}
+            Nothing playing
           </motion.div>
         )}
       </AnimatePresence>
@@ -184,7 +183,7 @@ function FocusTile() {
     return () => clearInterval(id);
   }, []);
   const active = !!focus?.active;
-  const label = focus?.kind === "dnd" ? t("Nicht stören") : t("Fokus");
+  const label = focus?.kind === "dnd" ? "Do not disturb" : "Focus";
 
   return (
     <button
@@ -207,7 +206,7 @@ function FocusTile() {
       </motion.span>
       <span className="min-w-0 text-left">
         <span className="block truncate text-footnote font-semibold">{label}</span>
-        <span className={`block text-caption ${active ? "text-black/55" : "text-label-3"}`}>{active ? t("An") : t("Aus")}</span>
+        <span className={`block text-caption ${active ? "text-black/55" : "text-label-3"}`}>{active ? "On" : "Off"}</span>
       </span>
     </button>
   );
@@ -239,7 +238,7 @@ function VolumeTile() {
   return (
     <div className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-[12px] bg-fill-1 pr-3 pl-1.5">
       <button
-        aria-label={vol?.muted ? t("Stummschaltung aufheben") : t("Stumm")}
+        aria-label={vol?.muted ? "Unmute" : "Mute"}
         disabled={!vol}
         onClick={() => vol && void systemControls.setVolume({ muted: !vol.muted }).then(setVol)}
         className={`pressable flex size-7 shrink-0 items-center justify-center rounded-full ${vol?.muted ? "text-red" : "text-label-2 hover:text-label"}`}
@@ -250,7 +249,7 @@ function VolumeTile() {
         ref={track}
         role="slider"
         tabIndex={0}
-        aria-label={t("Lautstärke")}
+        aria-label="Volume"
         aria-valuenow={Math.round(level * 100)}
         aria-valuemin={0}
         aria-valuemax={100}

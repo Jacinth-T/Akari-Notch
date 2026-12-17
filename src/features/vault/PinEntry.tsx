@@ -3,7 +3,6 @@ import { motion, useAnimate } from "motion/react";
 import { LockSimple, ShieldCheck } from "@phosphor-icons/react";
 import { content, shake, springs } from "../../design/motion";
 import { keyboardFocus } from "../../platform/native";
-import { t } from "../../i18n";
 
 /**
  * Four-dot PIN entry. Digits come from a hidden field (keyboard, numpad), so the
@@ -121,17 +120,17 @@ export function PinEntry(props: {
 
       <div className="flex h-4 items-center text-caption">
         {locked ? (
-          <span className="tabular text-orange">{t("Zu viele Versuche · wieder in {s}", { s: clock(wait) })}</span>
+          <span className="tabular text-orange">{`Too many tries · again in ${clock(wait)}`}</span>
         ) : error ? (
           <span className="text-red">{error}</span>
         ) : (
-          <span className="text-label-4">{t("Ziffern eintippen")}</span>
+          <span className="text-label-4">Type the digits</span>
         )}
       </div>
 
       {props.onCancel && (
         <button onClick={props.onCancel} className="pressable text-caption text-label-3 hover:text-label-2">
-          {t("Abbrechen")}
+          Cancel
         </button>
       )}
     </motion.div>
@@ -145,7 +144,7 @@ function clock(secs: number): string {
 /** Unlock error from Rust → what the PIN entry shows. */
 export function unlockResult(code: string): PinResult {
   const [kind, n] = code.split(":");
-  if (kind === "wrong") return Number(n) === 1 ? t("Falscher PIN · noch 1 Versuch") : t("Falscher PIN · noch {n} Versuche", { n });
+  if (kind === "wrong") return Number(n) === 1 ? "Wrong PIN · 1 try left" : `Wrong PIN · ${n} tries left`;
   if (kind === "lockout") return { lockedFor: Number(n) };
-  return t("Tresor nicht lesbar");
+  return "Vault can't be read";
 }

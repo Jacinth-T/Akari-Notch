@@ -10,10 +10,10 @@ export interface ChatMessage {
 }
 
 export const providerInfo: Record<AskProvider, { label: string; modelHint: string }> = {
-  openrouter: { label: "OpenRouter", modelHint: "z. B. anthropic/claude-opus-5-5" },
-  openai: { label: "ChatGPT", modelHint: "Modell-ID von OpenAI" },
+  openrouter: { label: "OpenRouter", modelHint: "e.g. anthropic/claude-opus-5-5" },
+  openai: { label: "ChatGPT", modelHint: "Model ID from OpenAI" },
   anthropic: { label: "Claude", modelHint: "claude-opus-5-5" },
-  custom: { label: "Custom", modelHint: "z. B. grok-4.7" },
+  custom: { label: "Custom", modelHint: "e.g. grok-4.7" },
 };
 
 export const effortLevels: { value: AskEffort; label: string }[] = [
@@ -56,7 +56,7 @@ export async function streamChat(
 
 async function demoStream(messages: ChatMessage[], onDelta: (text: string) => void, signal: AbortSignal) {
   const last = messages.at(-1)?.content ?? "";
-  const reply = showcase ? showcaseAnswer : `Browser-Vorschau: In der App antwortet hier das eingestellte Modell auf „${last.slice(0, 120)}“.`;
+  const reply = showcase ? showcaseAnswer : `Browser preview: in the app, the selected model answers “${last.slice(0, 120)}” here.`;
   if (showcase) await new Promise((r) => setTimeout(r, 380));
   for (const chunk of reply.match(/\S+\s*/g) ?? []) {
     if (signal.aborted) return;

@@ -28,7 +28,6 @@ import { findTab } from "../../notch/tabs";
 import { clipboard, useClipboard, type ClipItem, type ClipPreview } from "../../platform/clipboard";
 import { Redacted, Segmented } from "../../ui/controls";
 import { usePresenting } from "../privacy/store";
-import { t } from "../../i18n";
 
 const kindIcon: Record<ClipItem["kind"], Icon> = {
   text: TextAa,
@@ -39,11 +38,11 @@ const kindIcon: Record<ClipItem["kind"], Icon> = {
 
 type Filter = "all" | "text" | "link" | "image" | "files";
 const filters: { value: Filter; label: string }[] = [
-  { value: "all", label: "Alle" },
+  { value: "all", label: "All" },
   { value: "text", label: "Text" },
   { value: "link", label: "Links" },
-  { value: "image", label: "Bilder" },
-  { value: "files", label: "Dateien" },
+  { value: "image", label: "Images" },
+  { value: "files", label: "Files" },
 ];
 
 /** Height of the card row; the image preview attaches below it. */
@@ -98,8 +97,8 @@ export function ClipboardView() {
   if (all.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-0.5 pb-2">
-        <span className="font-heading text-body text-label-2">{t("Noch nichts kopiert")}</span>
-        <span className="text-caption text-label-3">{t("Text, Links, Bilder und Dateien erscheinen hier")}</span>
+        <span className="font-heading text-body text-label-2">Nothing copied yet</span>
+        <span className="text-caption text-label-3">Text, links, images and files show up here</span>
       </div>
     );
   }
@@ -107,9 +106,9 @@ export function ClipboardView() {
   return (
     <div className="flex h-full flex-col">
       <HeaderActions>
-        <Segmented id="clip-filter" size="sm" value={filter} onChange={setFilter} options={filters.map((f) => ({ ...f, label: t(f.label) }))} />
+        <Segmented id="clip-filter" size="sm" value={filter} onChange={setFilter} options={filters} />
         <HeaderButton
-          label={t("Alle löschen")}
+          label="Clear all"
           onClick={() => {
             setPreviewId(null);
             clipboard.clear();
@@ -124,7 +123,7 @@ export function ClipboardView() {
         className="flex shrink-0 gap-2 overflow-x-auto px-4 pt-1 [scrollbar-width:none]"
         style={{ height: ROW_H, maskImage: "linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 24px), transparent)" }}
       >
-        {items.length === 0 && <div className="flex w-full items-center justify-center font-heading text-body text-label-3">{t("Nichts in dieser Kategorie")}</div>}
+        {items.length === 0 && <div className="flex w-full items-center justify-center font-heading text-body text-label-3">Nothing in this category</div>}
         <AnimatePresence initial={false} mode="popLayout">
           {items.map((item) => (
             <motion.div
@@ -145,8 +144,8 @@ export function ClipboardView() {
                 onClick={() => (item.thumbnail && !hidden ? setPreviewId((p) => (p === item.id ? null : item.id)) : void copy(item.id))}
               />
               <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-                {item.thumbnail && !hidden && <CardButton label={t("Kopieren")} icon={Copy} onClick={() => void copy(item.id)} />}
-                <CardButton label={t("Entfernen")} icon={X} onClick={() => clipboard.remove(item.id)} />
+                {item.thumbnail && !hidden && <CardButton label="Copy" icon={Copy} onClick={() => void copy(item.id)} />}
+                <CardButton label="Remove" icon={X} onClick={() => clipboard.remove(item.id)} />
               </div>
             </motion.div>
           ))}
@@ -232,10 +231,10 @@ function PreviewPane({ preview, onCopy, onClose }: { preview: LoadedPreview; onC
           <ArrowsOutSimple size={11} weight="bold" /> {preview.width} × {preview.height}
         </span>
         <div className="flex gap-0.5">
-          <HeaderButton label={t("Kopieren")} onClick={onCopy}>
+          <HeaderButton label="Copy" onClick={onCopy}>
             <Copy size={13} weight="bold" />
           </HeaderButton>
-          <HeaderButton label={t("Vorschau schließen")} onClick={onClose}>
+          <HeaderButton label="Close preview" onClick={onClose}>
             <X size={13} weight="bold" />
           </HeaderButton>
         </div>
@@ -253,7 +252,7 @@ function Card(props: { item: ClipItem; now: number; hidden: boolean; copied: boo
   return (
     <button
       onClick={props.onClick}
-      title={hidden ? t("Ausgeblendet") : isImage ? t("Vorschau") : item.text}
+      title={hidden ? "Hidden" : isImage ? "Preview" : item.text}
       className={`pressable pressable-fill relative flex size-full flex-col justify-between overflow-hidden rounded-[14px] bg-fill-1 p-3 text-left ${
         props.selected ? "ring-2 ring-label ring-inset" : ""
       }`}
@@ -284,7 +283,7 @@ function Card(props: { item: ClipItem; now: number; hidden: boolean; copied: boo
             exit={{ opacity: 0 }}
             transition={fade}
           >
-            <Check size={14} weight="bold" /> {t("Kopiert")}
+            <Check size={14} weight="bold" /> Copied
           </motion.div>
         )}
       </AnimatePresence>
@@ -303,7 +302,7 @@ function Body({ item }: { item: ClipItem }) {
         <div className="relative min-w-0">
           {!item.thumbnail && <FileIcon size={26} weight="duotone" className="mb-1.5 text-label-2" />}
           <p className="line-clamp-2 font-sans text-footnote font-medium text-label [overflow-wrap:anywhere]">{names[0]}</p>
-          {names.length > 1 && <p className="text-caption text-label-3">{t("+{n} weitere", { n: names.length - 1 })}</p>}
+          {names.length > 1 && <p className="text-caption text-label-3">{`+${names.length - 1} more`}</p>}
         </div>
       );
     }
@@ -364,8 +363,8 @@ function useNow(interval: number): number {
 
 function relative(time: number, now: number): string {
   const s = Math.max(0, (now - time) / 1000);
-  if (s < 60) return t("Jetzt");
-  if (s < 3600) return t("{n} Min.", { n: Math.floor(s / 60) });
-  if (s < 86_400) return t("{n} Std.", { n: Math.floor(s / 3600) });
-  return t("{n} T.", { n: Math.floor(s / 86_400) });
+  if (s < 60) return "Now";
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  if (s < 86_400) return `${Math.floor(s / 3600)} h`;
+  return `${Math.floor(s / 86_400)} d`;
 }

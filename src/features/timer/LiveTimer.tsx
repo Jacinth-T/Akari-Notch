@@ -2,7 +2,6 @@ import { motion } from "motion/react";
 import { AlarmIcon, CheckCircle, Timer } from "@phosphor-icons/react";
 import { content, pulse } from "../../design/motion";
 import { formatClock, ringing, timer, useRemaining } from "./store";
-import { t } from "../../i18n";
 import { LiveEdge } from "../../notch/liveEdges";
 
 /** Closed notch with a running/finished timer: icon left, countdown right. Finished stays until dismissed. */
@@ -41,7 +40,7 @@ export function LiveTimer() {
       </LiveEdge>
       <LiveEdge side="right">
         <span className="tabular text-footnote font-semibold">
-          {s.finished ? t("Abgelaufen") : formatClock(remaining)}
+          {s.finished ? "Done" : formatClock(remaining)}
         </span>
       </LiveEdge>
     </motion.div>

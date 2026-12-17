@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { DotsNine, FolderOpen, ImageSquare, PencilSimple, Plus, ShieldCheck, Trash, X, type Icon } from "@phosphor-icons/react";
 import { popover, springs } from "../../design/motion";
-import { t } from "../../i18n";
 import { HeaderActions, HeaderButton } from "../../notch/header";
 import { dismissNotch, holdOpen } from "../../notch/useNotchState";
 import { Button, Empty } from "../../ui/controls";
@@ -391,7 +390,7 @@ export function LaunchpadView() {
 
   useEffect(() => {
     if (quotaExceeded) {
-      setNotice(t("Speicher voll – Eintrag konnte nicht dauerhaft gespeichert werden"));
+      setNotice("Storage full – entry could not be saved permanently");
       persistWarning.set(false);
     }
   }, [quotaExceeded]);
@@ -406,7 +405,7 @@ export function LaunchpadView() {
       await launchLaunchpadEntry(entry);
       dismissNotch();
     } catch (err) {
-      setNotice(err === "missing" ? t("Datei existiert nicht mehr") : t("App konnte nicht gestartet werden"));
+      setNotice(err === "missing" ? "File no longer exists" : "Could not launch app");
     }
   };
 
@@ -422,7 +421,7 @@ export function LaunchpadView() {
         dismissNotch();
       }
     } catch (err) {
-      setNotice(err === "missing" ? t("Datei existiert nicht mehr") : t("App konnte nicht gestartet werden"));
+      setNotice(err === "missing" ? "File no longer exists" : "Could not launch app");
     }
   };
 
@@ -451,7 +450,7 @@ export function LaunchpadView() {
     >
       {!formMode && (
         <HeaderActions>
-          <HeaderButton label={t("App hinzufügen")} onClick={openAddForm}>
+          <HeaderButton label="Add app" onClick={openAddForm}>
             <Plus size={14} weight="bold" />
           </HeaderButton>
         </HeaderActions>
@@ -462,7 +461,7 @@ export function LaunchpadView() {
           <span className="truncate">{notice}</span>
           <button
             type="button"
-            aria-label={t("Schließen")}
+            aria-label="Close"
             onClick={() => setNotice(null)}
             className="pressable flex size-4 shrink-0 items-center justify-center rounded-full text-label-3 hover:text-label"
           >
@@ -481,11 +480,11 @@ export function LaunchpadView() {
       ) : entries.length === 0 ? (
         <Empty
           icon={DotsNine}
-          title={t("Noch keine Apps im Launchpad")}
-          text={t("Füge Programme, Verknüpfungen oder Weblinks als große Kacheln hinzu.")}
+          title="No apps in Launchpad yet"
+          text="Add programs, shortcuts or web links as large tiles."
           action={
             <Button primary icon={Plus} onClick={openAddForm}>
-              {t("App hinzufügen")}
+              Add app
             </Button>
           }
         />
@@ -743,16 +742,16 @@ function LaunchpadContextMenu({
     >
       {entry ? (
         <>
-          <ContextMenuItem icon={PencilSimple} label={t("Bearbeiten")} onClick={onEdit} />
+          <ContextMenuItem icon={PencilSimple} label="Edit" onClick={onEdit} />
           {entry.kind !== "url" && (
-            <ContextMenuItem icon={ShieldCheck} label={t("Als Administrator ausführen")} onClick={onRunAdmin} />
+            <ContextMenuItem icon={ShieldCheck} label="Run as Administrator" onClick={onRunAdmin} />
           )}
-          <ContextMenuItem icon={Plus} label={t("Neue App hinzufügen")} onClick={onAddNew} />
+          <ContextMenuItem icon={Plus} label="Add New App" onClick={onAddNew} />
           <div className="my-1 h-px bg-separator" />
-          <ContextMenuItem icon={Trash} label={t("Löschen")} onClick={onDelete} danger />
+          <ContextMenuItem icon={Trash} label="Delete" onClick={onDelete} danger />
         </>
       ) : (
-        <ContextMenuItem icon={Plus} label={t("Neue App hinzufügen")} onClick={onAddNew} />
+        <ContextMenuItem icon={Plus} label="Add New App" onClick={onAddNew} />
       )}
     </motion.div>,
     host,
@@ -947,9 +946,9 @@ function EntryForm({
 
   const targetErrorText =
     targetStatus === "unsupported"
-      ? t("Nur .exe, .lnk oder http(s)://-URLs werden unterstützt")
+      ? "Only .exe, .lnk or http(s):// URLs are supported"
       : targetStatus === "missing"
-        ? t("Datei existiert nicht mehr")
+        ? "File no longer exists"
         : null;
 
   const canSubmit =
@@ -998,10 +997,10 @@ function EntryForm({
     } catch (err) {
       setFormError(
         err === "missing"
-          ? t("Datei existiert nicht mehr")
+          ? "File no longer exists"
           : err === "unsupported"
-            ? t("Nur .exe, .lnk oder http(s)://-URLs werden unterstützt")
-            : t("Datei konnte nicht ausgewählt werden"),
+            ? "Only .exe, .lnk or http(s):// URLs are supported"
+            : "Could not pick file",
       );
     } finally {
       setPicking(false);
@@ -1017,9 +1016,9 @@ function EntryForm({
       if (!dataUrl) return;
       iconReqSeq.current++;
       setIcon(dataUrl);
-      setIconLabel(t("Eigenes Bild"));
+      setIconLabel("Custom image");
     } catch {
-      setFormError(t("Bild konnte nicht geladen werden"));
+      setFormError("Could not load image");
     } finally {
       setPicking(false);
     }
@@ -1029,11 +1028,11 @@ function EntryForm({
     const cleanTitle = title.trim();
     const syntax = classifyTargetSyntax(target);
     if (!cleanTitle) {
-      setFormError(t("Bitte einen Titel eingeben"));
+      setFormError("Please enter a title");
       return;
     }
     if (!syntax.valid) {
-      setFormError(t("Nur .exe, .lnk oder http(s)://-URLs werden unterstützt"));
+      setFormError("Only .exe, .lnk or http(s):// URLs are supported");
       return;
     }
 
@@ -1044,13 +1043,13 @@ function EntryForm({
         const exists = await checkLaunchpadTargetExists(syntax.target);
         if (!exists) {
           setTargetStatus("missing");
-          setFormError(t("Datei existiert nicht mehr"));
+          setFormError("File no longer exists");
           return;
         }
       }
 
       if (isDuplicateLaunchpadEntry(cleanTitle, syntax.target, syntax.kind, initialEntry?.id)) {
-        setFormError(t("Eintrag ist bereits vorhanden"));
+        setFormError("Entry already exists");
         return;
       }
 
@@ -1080,9 +1079,9 @@ function EntryForm({
     <div className="flex min-h-0 flex-1 flex-col justify-between gap-2 overflow-y-auto pt-1 pb-1 [scrollbar-width:none]">
       <div className="flex flex-col gap-2">
         <div className="font-heading text-footnote font-semibold text-label">
-          {isEditing ? t("App bearbeiten") : t("Neue App hinzufügen")}
+          {isEditing ? "Edit app" : "Add New App"}
         </div>
-        <FormRow label={t("Titel")}>
+        <FormRow label="Title">
           <div ref={titleWrapRef} className="relative flex-1">
             <input
               ref={titleInputRef}
@@ -1105,13 +1104,13 @@ function EntryForm({
                   void handleSubmit();
                 }
               }}
-              placeholder={t("App-Name eingeben …")}
+              placeholder="Enter app name …"
               className="h-7 w-full rounded-[8px] bg-fill-2 px-2.5 text-footnote text-label outline-none placeholder:text-label-4"
             />
           </div>
         </FormRow>
 
-        <FormRow label={t("Ziel")}>
+        <FormRow label="Target">
           <div className="flex flex-1 items-center gap-1.5">
             <input
               type="text"
@@ -1129,16 +1128,16 @@ function EntryForm({
                   void handleSubmit();
                 }
               }}
-              placeholder={t("Pfad (.exe / .lnk) oder https://…")}
+              placeholder="Path (.exe / .lnk) or https://…"
               className="h-7 min-w-0 flex-1 rounded-[8px] bg-fill-2 px-2.5 text-footnote text-label outline-none placeholder:text-label-4"
             />
             <Button onClick={() => void handleBrowseTarget()} disabled={picking} icon={FolderOpen}>
-              {t("Durchsuchen")}
+              Browse
             </Button>
           </div>
         </FormRow>
 
-        <FormRow label={t("Icon")}>
+        <FormRow label="Icon">
           <div className="flex flex-1 items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               {icon ? (
@@ -1149,15 +1148,15 @@ function EntryForm({
                 </span>
               )}
               <span className="truncate text-caption text-label-3">
-                {icon ? iconLabel || t("Ausgewählt") : t("Standard-Buchstabe")}
+                {icon ? iconLabel || "Selected" : "Default letter"}
               </span>
             </div>
             <div className="flex items-center gap-1">
               {icon && (
                 <button
                   type="button"
-                  title={t("Leeren")}
-                  aria-label={t("Leeren")}
+                  title="Clear"
+                  aria-label="Clear"
                   onClick={() => {
                     iconReqSeq.current++;
                     setIcon(null);
@@ -1169,13 +1168,13 @@ function EntryForm({
                 </button>
               )}
               <Button onClick={() => void handleBrowseIcon()} disabled={picking} icon={ImageSquare}>
-                {t("Icon wählen")}
+                Browse Icon
               </Button>
             </div>
           </div>
         </FormRow>
 
-        <FormRow label={t("Gruppe")}>
+        <FormRow label="Group">
           <input
             type="text"
             spellCheck={false}
@@ -1188,7 +1187,7 @@ function EntryForm({
                 void handleSubmit();
               }
             }}
-            placeholder={t("optional")}
+            placeholder="optional"
             className="h-7 flex-1 rounded-[8px] bg-fill-2 px-2.5 text-footnote text-label outline-none placeholder:text-label-4"
           />
         </FormRow>
@@ -1202,10 +1201,10 @@ function EntryForm({
 
       <div className="flex items-center justify-end gap-1.5 pt-1">
         <Button onClick={onCancel}>
-          {t("Abbrechen")}
+          Cancel
         </Button>
         <Button primary disabled={!canSubmit} onClick={() => void handleSubmit()}>
-          {isEditing ? t("Sichern") : t("Hinzufügen")}
+          {isEditing ? "Save" : "Add"}
         </Button>
       </div>
 

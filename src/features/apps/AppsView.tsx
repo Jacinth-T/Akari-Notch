@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { MagnifyingGlass, Plus, PushPin, Trash, X } from "@phosphor-icons/react";
 import { motion } from "motion/react";
 import { springs } from "../../design/motion";
-import { t } from "../../i18n";
 import { requestSize } from "../../notch/size";
 import { dismissNotch } from "../../notch/useNotchState";
 import { isNative, keyboardFocus } from "../../platform/native";
@@ -232,12 +231,12 @@ export function AppsView() {
       if (outcome.status === "error") {
         const msg =
           outcome.reason === "duplicate"
-            ? t("App ist bereits vorhanden")
+            ? "App is already added"
             : outcome.reason === "missing"
-              ? t("Datei existiert nicht mehr")
+              ? "File no longer exists"
               : outcome.reason === "unsupported"
-                ? t("Nur .exe- und .lnk-Dateien werden unterstützt")
-                : t("App konnte nicht hinzugefügt werden");
+                ? "Only .exe and .lnk files are supported"
+                : "Could not add app";
         setNotice(msg);
       }
     } finally {
@@ -247,7 +246,7 @@ export function AppsView() {
 
   const handleLaunch = async (app: AppEntry) => {
     if (!app.available) {
-      setNotice(t("Datei existiert nicht mehr"));
+      setNotice("File no longer exists");
       return;
     }
     try {
@@ -255,7 +254,7 @@ export function AppsView() {
       await launchApp(app.id);
       dismissNotch();
     } catch (err) {
-      setNotice(err === "missing" ? t("Datei existiert nicht mehr") : t("App konnte nicht gestartet werden"));
+      setNotice(err === "missing" ? "File no longer exists" : "Could not launch app");
       console.error(err);
     }
   };
@@ -317,12 +316,12 @@ export function AppsView() {
               setSelectedIndex(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder={t("Apps durchsuchen …")}
+            placeholder="Search apps …"
             className="w-full rounded-[12px] bg-fill-1 py-2 pr-8 pl-9 text-body text-label outline-none placeholder:text-label-4"
           />
           {query.length > 0 && (
             <button
-              title={t("Leeren")}
+              title="Clear"
               onClick={() => {
                 setQuery("");
                 setSelectedIndex(0);
@@ -338,11 +337,11 @@ export function AppsView() {
           type="button"
           onClick={() => void handleAddApp()}
           disabled={picking}
-          title={t("App hinzufügen")}
+          title="Add app"
           className="pressable flex h-[34px] shrink-0 items-center gap-1.5 rounded-[12px] bg-fill-1 px-2.5 text-footnote font-medium text-label-2 hover:bg-fill-2 hover:text-label disabled:opacity-50"
         >
           <Plus size={14} weight="bold" />
-          <span>{t("App hinzufügen")}</span>
+          <span>Add app</span>
         </button>
       </div>
 
@@ -351,7 +350,7 @@ export function AppsView() {
           <span className="truncate">{notice}</span>
           <button
             type="button"
-            aria-label={t("Schließen")}
+            aria-label="Close"
             onClick={() => setNotice(null)}
             className="pressable flex size-4 shrink-0 items-center justify-center rounded-full text-label-3 hover:text-label"
           >
@@ -364,7 +363,7 @@ export function AppsView() {
       <div className="flex-1 overflow-y-auto min-h-0 [scrollbar-width:none]">
         {allSelectable.length === 0 ? (
           <div className="flex h-24 items-center justify-center font-heading text-footnote text-label-3">
-            {t("Keine Apps gefunden")}
+            No apps found
           </div>
         ) : query.trim() ? (
           // Matching results
@@ -391,7 +390,7 @@ export function AppsView() {
             {pinnedSection.length > 0 && (
               <div>
                 <div className="px-2.5 py-1 font-heading text-caption font-semibold tracking-wider text-label-3 uppercase">
-                  {t("Angepinnt")}
+                  Pinned
                 </div>
                 <div className="flex flex-col gap-0.5">
                   {pinnedSection.map((app) => {
@@ -419,7 +418,7 @@ export function AppsView() {
             {recentSection.length > 0 && (
               <div>
                 <div className="px-2.5 py-1 font-heading text-caption font-semibold tracking-wider text-label-3 uppercase">
-                  {t("Zuletzt geöffnet")}
+                  Recent
                 </div>
                 <div className="flex flex-col gap-0.5">
                   {recentSection.map((app) => {
@@ -447,7 +446,7 @@ export function AppsView() {
             {addedSection.length > 0 && (
               <div>
                 <div className="px-2.5 py-1 font-heading text-caption font-semibold tracking-wider text-label-3 uppercase">
-                  {t("Hinzugefügt")}
+                  Added
                 </div>
                 <div className="flex flex-col gap-0.5">
                   {addedSection.map((app) => {
@@ -563,7 +562,7 @@ function AppRow({
         <span className="truncate select-none">{app.name}</span>
         {!app.available && (
           <span className="shrink-0 rounded-[4px] bg-fill-2 px-1.5 py-0.5 text-[10px] font-medium text-label-3 select-none">
-            {t("Nicht verfügbar")}
+            Not available
           </span>
         )}
         {isPinned && (
@@ -580,8 +579,8 @@ function AppRow({
       >
         {onRemove && (
           <button
-            title={t("Entfernen")}
-            aria-label={t("Entfernen")}
+            title="Remove"
+            aria-label="Remove"
             onClick={(e) => {
               e.stopPropagation();
               onRemove();
@@ -594,7 +593,7 @@ function AppRow({
           </button>
         )}
         <button
-          title={isPinned ? t("Lösen") : t("Anheften")}
+          title={isPinned ? "Unpin" : "Pin"}
           onClick={(e) => {
             e.stopPropagation();
             onTogglePin();

@@ -9,27 +9,26 @@ import { fetchUsage, type UsageId, type UsageProvider, type UsageWindow } from "
 import { settings } from "../../settings/store";
 import { BrandLogo, brandName } from "../../ui/brands";
 import { Button, Empty, Skeleton } from "../../ui/controls";
-import { t } from "../../i18n";
 
 /** Rust caches per provider (Claude 5 min), so polling more often costs nothing. */
 const POLL_MS = 60_000;
 
 const windowLabel: Record<string, string> = {
   session: "Session",
-  weekly: "Woche",
-  "weekly-opus": "Woche · Opus",
-  "weekly-sonnet": "Woche · Sonnet",
-  daily: "Heute",
-  monthly: "Monat",
+  weekly: "Week",
+  "weekly-opus": "Week · Opus",
+  "weekly-sonnet": "Week · Sonnet",
+  daily: "Today",
+  monthly: "Month",
 };
 
 export const usageError: Record<string, string> = {
-  "not-found": "Nicht auf diesem PC gefunden",
-  "not-signed-in": "Nicht angemeldet",
-  expired: "Anmeldung abgelaufen – App kurz öffnen",
-  "rate-limited": "Gerade gedrosselt – nächster Versuch in ein paar Minuten",
-  offline: "Keine Verbindung",
-  failed: "Abruf fehlgeschlagen",
+  "not-found": "Not found on this PC",
+  "not-signed-in": "Not signed in",
+  expired: "Sign-in expired – open the app briefly",
+  "rate-limited": "Rate-limited – retrying in a few minutes",
+  offline: "No connection",
+  failed: "Fetch failed",
 };
 
 /*
@@ -69,12 +68,12 @@ export function UsageView() {
 
   const actions = (
     <HeaderActions>
-      <HeaderButton label={t("Aktualisieren")} onClick={load}>
+      <HeaderButton label="Refresh" onClick={load}>
         <motion.span className="flex" animate={{ rotate: loading ? 360 : 0 }} transition={loading ? spin : { duration: 0 }}>
           <ArrowClockwise size={14} weight="bold" />
         </motion.span>
       </HeaderButton>
-      <HeaderButton label={t("Anbieter verwalten")} onClick={() => navigate("settings", "usage")}>
+      <HeaderButton label="Manage providers" onClick={() => navigate("settings", "usage")}>
         <SlidersHorizontal size={14} weight="bold" />
       </HeaderButton>
     </HeaderActions>
@@ -84,9 +83,9 @@ export function UsageView() {
     return (
       <Empty
         icon={Gauge}
-        title={t("Keine Anbieter aktiv")}
-        text={t("Wähle in den Einstellungen, welche AI-Abos angezeigt werden.")}
-        action={<Button onClick={() => navigate("settings", "usage")}>{t("Anbieter wählen")}</Button>}
+        title="No providers enabled"
+        text="Choose in Settings which AI plans to show."
+        action={<Button onClick={() => navigate("settings", "usage")}>Choose providers</Button>}
       />
     );
   }
@@ -116,7 +115,7 @@ export function UsageView() {
           ) : p.windows.length === 0 ? (
             <div className="flex flex-1 flex-col items-start justify-center gap-1 pb-2 text-caption text-label-3">
               <WarningCircle size={14} weight="bold" />
-              {t(usageError[p.error ?? "failed"] ?? p.error ?? "")}
+              {usageError[p.error ?? "failed"] ?? p.error ?? ""}
             </div>
           ) : (
             <>
@@ -125,8 +124,8 @@ export function UsageView() {
                   <WindowRow key={w.kind} w={w} now={now} />
                 ))}
               </div>
-              <div className="mt-auto pt-2 text-caption text-label-4" title={p.error ? t(usageError[p.error] ?? "") : undefined}>
-                {p.error ? t("Stand {ago}", { ago: formatAgo(now - p.updatedAt!) }) : formatAgo(now - p.updatedAt!)}
+              <div className="mt-auto pt-2 text-caption text-label-4" title={p.error ? (usageError[p.error] ?? "") : undefined}>
+                {p.error ? `As of ${formatAgo(now - p.updatedAt!)}` : formatAgo(now - p.updatedAt!)}
               </div>
             </>
           )}
@@ -138,7 +137,7 @@ export function UsageView() {
 
 function WindowRow({ w, now }: { w: UsageWindow; now: number }) {
   const used = Math.max(0, Math.min(100, w.usedPercent));
-  const label = w.kind.startsWith("model:") ? w.kind.slice(6) : t(windowLabel[w.kind] ?? w.kind);
+  const label = w.kind.startsWith("model:") ? w.kind.slice(6) : (windowLabel[w.kind] ?? w.kind);
   const fill = used >= 95 ? "var(--color-red)" : used >= 80 ? "var(--color-orange)" : "var(--color-label)";
 
   return (
@@ -157,8 +156,8 @@ function WindowRow({ w, now }: { w: UsageWindow; now: number }) {
         />
       </div>
       <div className="tabular mt-1 flex justify-between gap-2 text-label-3">
-        <span className="truncate" title={t("Setzt sich zurück")}>{w.resetsAt ? formatIn(w.resetsAt - now) : ""}</span>
-        <span className={`shrink-0 whitespace-nowrap ${used >= 95 ? "text-red" : ""}`}>{t("{n} % übrig", { n: Math.round(100 - used) })}</span>
+        <span className="truncate" title="Resets">{w.resetsAt ? formatIn(w.resetsAt - now) : ""}</span>
+        <span className={`shrink-0 whitespace-nowrap ${used >= 95 ? "text-red" : ""}`}>{`${Math.round(100 - used)} % left`}</span>
       </div>
     </div>
   );

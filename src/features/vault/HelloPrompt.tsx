@@ -5,7 +5,6 @@ import { content } from "../../design/motion";
 import { vault, vaultError } from "../../platform/vault";
 import { Button } from "../../ui/controls";
 import { errorText } from "./errors";
-import { t } from "../../i18n";
 
 /**
  * Unlock with Windows Hello instead of the PIN. Starts the Windows dialog right
@@ -49,16 +48,16 @@ export function HelloPrompt(props: { onUnlocked: () => Promise<void>; onCancel: 
         </div>
       )}
       <div>
-        <div className="font-heading text-body font-medium text-label">{t("Mit Windows Hello entsperren")}</div>
+        <div className="font-heading text-body font-medium text-label">Unlock with Windows Hello</div>
         <div className="mt-0.5 h-4 text-caption">
-          {error ? <span className="text-red">{error}</span> : <span className="text-label-3">{t("Gesicht, Finger oder Windows-PIN bestätigen")}</span>}
+          {error ? <span className="text-red">{error}</span> : <span className="text-label-3">Confirm with face, finger or Windows PIN</span>}
         </div>
       </div>
       <div className="flex gap-2">
-        <Button onClick={props.onCancel}>{t("Abbrechen")}</Button>
+        <Button onClick={props.onCancel}>Cancel</Button>
         {!waiting && (
           <Button primary onClick={() => void unlock()}>
-            {t("Erneut versuchen")}
+            Try again
           </Button>
         )}
       </div>

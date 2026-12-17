@@ -12,7 +12,7 @@ fn main() {
     let key = std::env::var("NOTCH_AI_KEY").expect("NOTCH_AI_KEY not set");
     let provider = args[0].clone();
     let config = ChatConfig { provider: provider.clone(), base_url: Some(args[1].clone()), model: args[2].clone(), effort: args.get(3).cloned() };
-    let messages: Vec<notch_lib::ai::Msg> = serde_json::from_value(serde_json::json!([{ "role": "user", "content": "Antworte in genau einem kurzen Satz: Was ist eine Notch?" }])).unwrap();
+    let messages: Vec<notch_lib::ai::Msg> = serde_json::from_value(serde_json::json!([{ "role": "user", "content": "Answer in exactly one short sentence: What is a notch?" }])).unwrap();
 
     let start = Instant::now();
     let mut first: Option<f32> = None;

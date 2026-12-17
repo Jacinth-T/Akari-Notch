@@ -1,6 +1,5 @@
 import { AnimatePresence, motion } from "motion/react";
 import { springs } from "../../design/motion";
-import { t } from "../../i18n";
 import { settings } from "../../settings/store";
 import { discordState } from "../discord/store";
 import { privacy } from "./store";
@@ -26,7 +25,7 @@ export function PrivacyDots() {
           <motion.span
             key={color}
             className="privacy-dot size-[6px] rounded-full"
-            title={color === "red" ? t("Bildschirm wird aufgenommen") : t("Mikrofon oder Kamera aktiv")}
+            title={color === "red" ? "Screen is being recorded" : "Microphone or camera in use"}
             data-pulse={color === "green" && call?.speaking ? true : undefined}
             style={{ backgroundColor: `var(--color-${color})`, ["--dot" as string]: `var(--color-${color})` }}
             initial={{ opacity: 0, transform: "scale(0.9)" }}

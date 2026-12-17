@@ -8,7 +8,6 @@ import { createStore } from "../../lib/store";
 import { vault, vaultError, type VaultItem } from "../../platform/vault";
 import { generatePassword, strengthBits, type GeneratorOptions } from "./generator";
 import { errorText } from "./errors";
-import { t } from "../../i18n";
 
 /** Generator settings are remembered (no secrets in here). */
 const generator = createStore<GeneratorOptions>({ length: 20, digits: true, symbols: true }, { persist: "vault-generator" });
@@ -56,13 +55,13 @@ export function PasswordForm(props: {
     });
 
   const bits = strengthBits(password);
-  const strength = bits >= 80 ? t("Stark") : bits >= 55 ? t("Mittel") : t("Schwach");
+  const strength = bits >= 80 ? "Strong" : bits >= 55 ? "Fair" : "Weak";
   return (
     <div className="flex h-full flex-col gap-2">
       {props.item && (
         <HeaderActions>
           <HeaderButton
-            label={confirmDelete ? t("Wirklich löschen?") : t("Löschen")}
+            label={confirmDelete ? "Really delete?" : "Delete"}
             active={confirmDelete}
             onClick={() =>
               confirmDelete
@@ -78,13 +77,13 @@ export function PasswordForm(props: {
         </HeaderActions>
       )}
       <Group>
-        <Row label={t("Name")}>
-          <TextField value={name} onChange={setName} placeholder={t("z. B. GitHub")} width={FIELD} inputClassName="font-sans" onSubmit={save} autoFocus={!props.item} />
+        <Row label="Name">
+          <TextField value={name} onChange={setName} placeholder="e.g. GitHub" width={FIELD} inputClassName="font-sans" onSubmit={save} autoFocus={!props.item} />
         </Row>
-        <Row label={t("Benutzername / E-Mail")}>
-          <TextField value={username} onChange={setUsername} placeholder={t("optional")} width={FIELD} inputClassName="font-sans" onSubmit={save} />
+        <Row label="Username / email">
+          <TextField value={username} onChange={setUsername} placeholder="optional" width={FIELD} inputClassName="font-sans" onSubmit={save} />
         </Row>
-        <Row label={t("Passwort")}>
+        <Row label="Password">
           <div className="flex items-center gap-1">
             <TextField
               value={password}
@@ -94,14 +93,14 @@ export function PasswordForm(props: {
               }}
               secret
               revealed={generated}
-              placeholder={t("Eingeben oder erzeugen")}
+              placeholder="Type or generate"
               width="w-[266px]"
               inputClassName="font-sans"
               onSubmit={save}
             />
             <button
-              aria-label={t("Passwort erzeugen")}
-              title={t("Passwort erzeugen")}
+              aria-label="Generate password"
+              title="Generate password"
               onClick={() => generate()}
               className="pressable pressable-fill flex size-7 items-center justify-center rounded-full bg-fill-2 text-label-2 hover:text-label"
             >
@@ -112,15 +111,15 @@ export function PasswordForm(props: {
       </Group>
 
       <div className="flex h-7 items-center gap-3 px-3 text-caption text-label-3">
-        <span>{t("Länge")}</span>
+        <span>Length</span>
         <div className="w-24">
-          <Slider value={opts.length} min={8} max={64} onChange={(length) => setOpts({ length })} label={t("Länge")} />
+          <Slider value={opts.length} min={8} max={64} onChange={(length) => setOpts({ length })} label="Length" />
         </div>
         <span className="tabular w-4 text-label-2">{opts.length}</span>
-        <span className="ml-2">{t("Ziffern")}</span>
-        <Switch checked={opts.digits} onChange={(digits) => setOpts({ digits })} label={t("Ziffern")} />
-        <span className="ml-1">{t("Symbole")}</span>
-        <Switch checked={opts.symbols} onChange={(symbols) => setOpts({ symbols })} label={t("Symbole")} />
+        <span className="ml-2">Digits</span>
+        <Switch checked={opts.digits} onChange={(digits) => setOpts({ digits })} label="Digits" />
+        <span className="ml-1">Symbols</span>
+        <Switch checked={opts.symbols} onChange={(symbols) => setOpts({ symbols })} label="Symbols" />
       </div>
 
       <div className="mt-auto flex items-center gap-2">
@@ -133,9 +132,9 @@ export function PasswordForm(props: {
           </div>
         )}
         <div className="ml-auto flex gap-2">
-          <Button onClick={props.onDone}>{t("Abbrechen")}</Button>
+          <Button onClick={props.onDone}>Cancel</Button>
           <Button primary disabled={!canSave} onClick={save}>
-            {props.item ? t("Sichern") : t("Hinzufügen")}
+            {props.item ? "Save" : "Add"}
           </Button>
         </div>
       </div>
@@ -216,46 +215,46 @@ export function TotpForm(props: { onDone: () => void; run: (action: () => Promis
           </AnimatePresence>
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate font-heading text-body text-label">{scan ? t("QR-Code erkannt") : t("QR-Code mit Strg+V einfügen")}</div>
+          <div className="truncate font-heading text-body text-label">{scan ? "QR code found" : "Paste a QR code with Ctrl+V"}</div>
           <div className="truncate text-caption text-label-3">
             {error ? (
               <span className="text-red">{error}</span>
             ) : scan ? (
-              [scan.issuer, scan.account].filter(Boolean).join(" · ") || t("Schlüssel übernommen")
+              [scan.issuer, scan.account].filter(Boolean).join(" · ") || "Key added"
             ) : (
-              t("Screenshot mit Win+Umschalt+S, dann hier einfügen")
+              "Screenshot with Win+Shift+S, then paste here"
             )}
           </div>
         </div>
         {scan ? (
-          <Button onClick={() => setScan(null)}>{t("Verwerfen")}</Button>
+          <Button onClick={() => setScan(null)}>Discard</Button>
         ) : (
           <Button icon={ClipboardText} disabled={busy} onClick={() => void paste()}>
-            {t("Einfügen")}
+            Paste
           </Button>
         )}
       </div>
 
       <Group>
-        <Row label={t("Name")} hint={scan?.issuer ? t("Vorschlag: {name}", { name: scan.issuer }) : undefined}>
-          <TextField value={name} onChange={setName} placeholder={t("z. B. GitHub")} width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
+        <Row label="Name" hint={scan?.issuer ? `Suggestion: ${scan.issuer}` : undefined}>
+          <TextField value={name} onChange={setName} placeholder="e.g. GitHub" width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
         </Row>
         {!scan && (
           <>
-            <Row label={t("Schlüssel")}>
-              <TextField value={secret} onChange={setSecret} secret placeholder={t("Base32 oder otpauth://")} width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
+            <Row label="Key">
+              <TextField value={secret} onChange={setSecret} secret placeholder="Base32 or otpauth://" width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
             </Row>
-            <Row label={t("Konto")}>
-              <TextField value={account} onChange={setAccount} placeholder={t("optional")} width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
+            <Row label="Account">
+              <TextField value={account} onChange={setAccount} placeholder="optional" width={FIELD} inputClassName="font-sans" onSubmit={() => void save()} />
             </Row>
           </>
         )}
       </Group>
 
       <div className="mt-auto flex justify-end gap-2">
-        <Button onClick={props.onDone}>{t("Abbrechen")}</Button>
+        <Button onClick={props.onDone}>Cancel</Button>
         <Button primary disabled={!canSave} onClick={() => void save()}>
-          {t("Hinzufügen")}
+          Add
         </Button>
       </div>
     </div>

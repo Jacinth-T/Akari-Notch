@@ -8,7 +8,6 @@ import { Button, Group, Row, Switch } from "../../ui/controls";
 import { PinEntry, unlockResult } from "./PinEntry";
 import { HelloPrompt } from "./HelloPrompt";
 import { errorText } from "./errors";
-import { t } from "../../i18n";
 
 type Flow = null | { step: "unlock"; then: () => Promise<void> } | { step: "new" } | { step: "confirm"; first: string };
 
@@ -48,15 +47,15 @@ export function VaultSettings() {
   if (!status) return null;
   if (!status.hasPin) {
     return (
-      <Group title={t("Tresor")} id="settings-vault">
-        <Row label={t("Passwörter & 2FA")} hint={t("Noch nicht eingerichtet")}>
+      <Group title="Vault" id="settings-vault">
+        <Row label="Passwords & 2FA" hint="Not set up yet">
           <Button
             onClick={() => {
               updateSettings((s) => ({ tools: s.tools.map((x) => (x.id === "vault" ? { ...x, enabled: true } : x)) }));
               navigate("vault");
             }}
           >
-            {t("Einrichten")}
+            Set up
           </Button>
         </Row>
       </Group>
@@ -79,7 +78,7 @@ export function VaultSettings() {
       <PinEntry
         key="unlock"
         compact
-        title={t("Aktuellen PIN eingeben")}
+        title="Enter current PIN"
         lockedFor={status.lockedFor}
         onCancel={() => setFlow(null)}
         onSubmit={async (pin) => {
@@ -95,19 +94,19 @@ export function VaultSettings() {
         }}
       />
     ) : flow?.step === "new" ? (
-      <PinEntry key="new" compact title={t("Neuer PIN")} onCancel={() => setFlow(null)} onSubmit={async (pin) => (setFlow({ step: "confirm", first: pin }), null)} />
+      <PinEntry key="new" compact title="New PIN" onCancel={() => setFlow(null)} onSubmit={async (pin) => (setFlow({ step: "confirm", first: pin }), null)} />
     ) : flow?.step === "confirm" ? (
       <PinEntry
         key="confirm"
         compact
-        title={t("Neuen PIN bestätigen")}
+        title="Confirm new PIN"
         onCancel={() => setFlow(null)}
         onSubmit={async (pin) => {
-          if (pin !== flow.first) return t("PINs stimmen nicht überein");
+          if (pin !== flow.first) return "PINs don't match";
           setFlow(null);
           await run(async () => {
             await vault.changePin(pin);
-            setNotice(t("PIN geändert"));
+            setNotice("PIN changed");
           });
           return null;
         }}
@@ -115,35 +114,35 @@ export function VaultSettings() {
     ) : null;
 
   return (
-    <Group title={t("Tresor")} id="settings-vault">
+    <Group title="Vault" id="settings-vault">
       {helloSupported && (
         <Row
-          label={t("Windows Hello")}
+          label="Windows Hello"
           hint={
             status.hello
-              ? t("Ersetzt den PIN. Wird Windows Hello zurückgesetzt, sind die Einträge verloren.")
-              : t("Gesicht, Finger oder Windows-PIN statt des eigenen PINs")
+              ? "Replaces the PIN. If Windows Hello is reset, the entries are lost."
+              : "Face, finger or Windows PIN instead of the vault PIN"
           }
         >
-          <Switch label={t("Windows Hello")} checked={status.hello} onChange={(on) => void run(() => (on ? vault.helloEnable() : vault.helloDisable()))} />
+          <Switch label="Windows Hello" checked={status.hello} onChange={(on) => void run(() => (on ? vault.helloEnable() : vault.helloDisable()))} />
         </Row>
       )}
       {!status.hello && (
         <>
-          <Row label={t("PIN für Passwörter")} hint={t("Vor Anzeigen und Kopieren")}>
-            <Switch label={t("PIN für Passwörter")} checked={status.pinPasswords} onChange={(on) => void run(() => vault.options(on, status.pinTotp))} />
+          <Row label="PIN for passwords" hint="Before showing and copying">
+            <Switch label="PIN for passwords" checked={status.pinPasswords} onChange={(on) => void run(() => vault.options(on, status.pinTotp))} />
           </Row>
-          <Row label={t("PIN für 2FA-Codes")} hint={t("Vor Anzeigen und Kopieren")}>
-            <Switch label={t("PIN für 2FA-Codes")} checked={status.pinTotp} onChange={(on) => void run(() => vault.options(status.pinPasswords, on))} />
+          <Row label="PIN for 2FA codes" hint="Before showing and copying">
+            <Switch label="PIN for 2FA codes" checked={status.pinTotp} onChange={(on) => void run(() => vault.options(status.pinPasswords, on))} />
           </Row>
-          <Row label={t("PIN ändern")} hint={notice ?? undefined}>
-            <Button onClick={() => setFlow({ step: "unlock", then: async () => setFlow({ step: "new" }) })}>{t("Ändern")}</Button>
+          <Row label="Change PIN" hint={notice ?? undefined}>
+            <Button onClick={() => setFlow({ step: "unlock", then: async () => setFlow({ step: "new" }) })}>Change</Button>
           </Row>
         </>
       )}
-      <Row label={t("Tresor zurücksetzen")} hint={status.hello ? t("Löscht alle Einträge.") : t("PIN vergessen? Löscht alle Einträge.")}>
+      <Row label="Reset vault" hint={status.hello ? "Deletes every entry." : "Forgot the PIN? Deletes every entry."}>
         <Button onClick={() => (confirmReset ? void vault.reset().then(refreshVault) : setConfirmReset(true))}>
-          <span className={confirmReset ? "text-red" : undefined}>{confirmReset ? t("Wirklich alles löschen?") : t("Zurücksetzen")}</span>
+          <span className={confirmReset ? "text-red" : undefined}>{confirmReset ? "Really delete everything?" : "Reset"}</span>
         </Button>
       </Row>
       <AnimatePresence initial={false}>

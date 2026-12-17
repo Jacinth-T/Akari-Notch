@@ -78,7 +78,6 @@ npm install
 npm run dev        # Run browser preview with mock desktop
 npm run tauri dev  # Run the native desktop app (run from PowerShell)
 npm run typecheck  # Run TypeScript type check
-npm run i18n       # Verify translation strings
 ```
 
 To build a standalone executable:

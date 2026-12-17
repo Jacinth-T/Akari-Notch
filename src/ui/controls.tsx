@@ -9,7 +9,6 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { CaretUpDown, Eye, EyeSlash, type Icon } from "@phosphor-icons/react";
 import { popover, springs } from "../design/motion";
-import { t } from "../i18n";
 
 /*
  * Shared controls. Every tool uses these instead of its own variants, so sizes,
@@ -166,7 +165,7 @@ export function TextField(props: {
       />
       {props.secret && props.value && (
         <button
-          aria-label={reveal ? t("Verbergen") : t("Anzeigen")}
+          aria-label={reveal ? "Hide" : "Show"}
           onClick={() => setReveal((r) => !r)}
           className="text-label-3 hover:text-label-2"
         >
@@ -263,7 +262,7 @@ export function Empty(props: {
 /** Hidden content (presentation mode): soft bars where the text would be. */
 export function Redacted({ lines = 2, className = "" }: { lines?: number; className?: string }) {
   return (
-    <div role="img" aria-label={t("Ausgeblendet")} className={`flex flex-col gap-1.5 ${className}`}>
+    <div role="img" aria-label="Hidden" className={`flex flex-col gap-1.5 ${className}`}>
       {Array.from({ length: lines }, (_, i) => (
         <span key={i} className="h-2 rounded-full bg-fill-2" style={{ width: i === lines - 1 && lines > 1 ? "55%" : "100%" }} />
       ))}

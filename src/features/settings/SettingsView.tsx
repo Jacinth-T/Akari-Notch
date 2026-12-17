@@ -35,17 +35,16 @@ import { focusMode, setFocusMode } from "../../notch/focus";
 
 
 import { privacy, togglePresentation, usePresenting } from "../privacy/store";
-import { t, tBackend } from "../../i18n";
 
 type PageId = "general" | "display" | "tools" | "timer" | "ai" | "accounts";
 
 const pages: { id: PageId; label: string; icon: Icon }[] = [
-  { id: "general", label: "Allgemein", icon: SlidersHorizontal },
-  { id: "display", label: "Darstellung", icon: Monitor },
+  { id: "general", label: "General", icon: SlidersHorizontal },
+  { id: "display", label: "Display", icon: Monitor },
   { id: "tools", label: "Tools", icon: SquaresFour },
   { id: "timer", label: "Timer", icon: Timer },
   { id: "ai", label: "AI", icon: Sparkle },
-  { id: "accounts", label: "Verbindungen", icon: Plugs },
+  { id: "accounts", label: "Connections", icon: Plugs },
 ];
 
 /** Deep links from other tools (`navigate("settings", "<section>")`) → page holding that section. */
@@ -105,7 +104,7 @@ export function SettingsView() {
             >
               {active && <motion.span layoutId="settings-page" className="absolute inset-0 rounded-[8px] bg-fill-2" transition={springs.snappy} />}
               <p.icon size={15} weight={active ? "fill" : "bold"} className="relative shrink-0" />
-              <span className="relative truncate">{t(p.label)}</span>
+              <span className="relative truncate">{p.label}</span>
             </button>
           );
         })}
@@ -166,7 +165,7 @@ function KeysNote() {
   return (
     <div className="flex items-start gap-1.5 px-3 pb-1 text-caption text-label-4">
       <LockSimple size={11} weight="bold" className="mt-0.5 shrink-0" />
-      {t("Schlüssel liegen in der Windows-Anmeldeinformationsverwaltung. Alles bleibt auf diesem PC.")}
+      Keys are stored in Windows Credential Manager. Everything stays on this PC.
     </div>
   );
 }
@@ -174,8 +173,8 @@ function KeysNote() {
 function Ask() {
   const s = settings.use();
   return (
-    <Group title={t("AI-Chat")} id="settings-ask">
-      <Row label={t("Anbieter")}>
+    <Group title="AI Chat" id="settings-ask">
+      <Row label="Provider">
         <Segmented<AskProvider>
           id="ask-provider"
           size="sm"
@@ -185,7 +184,7 @@ function Ask() {
         />
       </Row>
       {s.ask.provider === "custom" && (
-        <Row label={t("Base-URL")} hint={t("OpenAI-kompatibel, endet meist auf /v1")}>
+        <Row label="Base URL" hint="OpenAI-compatible, usually ends with /v1">
           <TextField
             value={s.ask.configs.custom.baseUrl}
             onChange={(baseUrl) => updateAsk("custom", { baseUrl: baseUrl.trim() })}
@@ -194,16 +193,16 @@ function Ask() {
           />
         </Row>
       )}
-      <SecretRow name={`ai.${s.ask.provider}` as SecretName} label={t("API-Schlüssel")} />
-      <Row label={t("Modell")} hint={s.ask.provider === "openrouter" ? t("Modell-ID von openrouter.ai/models") : undefined}>
+      <SecretRow name={`ai.${s.ask.provider}` as SecretName} label="API key" />
+      <Row label="Model" hint={s.ask.provider === "openrouter" ? "Model ID from openrouter.ai/models" : undefined}>
         <TextField
           value={s.ask.configs[s.ask.provider].model}
           onChange={(model) => updateAsk(s.ask.provider, { model: model.trim() })}
-          placeholder={t(providerInfo[s.ask.provider].modelHint)}
+          placeholder={providerInfo[s.ask.provider].modelHint}
           width="w-52"
         />
       </Row>
-      <Row label="Effort" hint={t("Wie gründlich das Modell nachdenkt")}>
+      <Row label="Effort" hint="How thoroughly the model thinks">
         <Segmented
           id="ask-effort-settings"
           size="sm"
@@ -220,22 +219,22 @@ function Trading() {
   const s = settings.use();
   return (
     <Group title="Trading 212" id="settings-trading">
-      <Row label={t("Konto")}>
+      <Row label="Account">
         <Segmented
           id="t212-env"
           size="sm"
           value={s.trading.env}
           onChange={(env) => updateSettings({ trading: { env } })}
           options={[
-            { value: "live", label: t("Echt") },
+            { value: "live", label: "Live" },
             { value: "demo", label: "Demo" },
           ]}
         />
       </Row>
-      <SecretRow name="t212.key" label={t("API-Schlüssel")} />
-      <SecretRow name="t212.secret" label={t("API-Secret")} hint={t("Nur einmal sichtbar beim Erstellen")} />
+      <SecretRow name="t212.key" label="API key" />
+      <SecretRow name="t212.secret" label="API secret" hint="Only shown once when created" />
       <div className="px-3 py-2 text-caption text-label-3">
-        {t("In Trading 212: Einstellungen → API (Beta) → Schlüssel erstellen. Rechte: Konto-Daten und Portfolio – mehr ist nicht nötig, die Notch liest nur.")}
+        In Trading 212: Settings → API (Beta) → create key. Permissions: account data and portfolio – nothing more is needed, the notch only reads.
       </div>
     </Group>
   );
@@ -250,79 +249,67 @@ function General() {
 
   return (
     <Group>
-      <Row label={t("Sprache")}>
-        <Segmented
-          id="language"
-          size="sm"
-          value={s.language}
-          onChange={(language) => updateSettings({ language })}
-          options={[
-            { value: "de", label: "Deutsch" },
-            { value: "en", label: "English" },
-          ]}
-        />
-      </Row>
-      <Row label={t("Uhrzeit")}>
+      <Row label="Clock">
         <Segmented
           id="clock-format"
           size="sm"
           value={s.units.clock}
           onChange={(clock) => updateSettings((p) => ({ units: { ...p.units, clock } }))}
           options={[
-            { value: "24", label: t("24 Std.") },
-            { value: "12", label: t("12 Std.") },
+            { value: "24", label: "24 h" },
+            { value: "12", label: "12 h" },
           ]}
         />
       </Row>
-      <Row label={t("Uhr bei Musik anzeigen")}>
+      <Row label="Show clock while music plays">
         <Switch
-          label={t("Uhr bei Musik anzeigen")}
+          label="Show clock while music plays"
           checked={s.clockWhileMusic}
           onChange={(clockWhileMusic) => updateSettings({ clockWhileMusic })}
         />
       </Row>
-      <Row label={t("Songtexte anzeigen (lrclib.net)")}>
+      <Row label="Show lyrics (lrclib.net)">
         <Switch
-          label={t("Songtexte anzeigen (lrclib.net)")}
+          label="Show lyrics (lrclib.net)"
           checked={s.showLyrics}
           onChange={(showLyrics) => updateSettings({ showLyrics })}
         />
       </Row>
-      <Row label={t("Öffnen")}>
+      <Row label="Open">
         <Segmented
           id="open-mode"
           size="sm"
           value={s.openMode}
           onChange={(openMode) => updateSettings({ openMode })}
           options={[
-            { value: "hover", label: t("Hover") },
-            { value: "click", label: t("Klick") },
+            { value: "hover", label: "Hover" },
+            { value: "click", label: "Click" },
           ]}
         />
       </Row>
       <AnimatePresence initial={false}>
         {s.openMode === "hover" && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={fade} className="overflow-hidden">
-            <Row label={t("Hover-Verzögerung")}>
+            <Row label="Hover delay">
               <Segmented
                 id="hover-delay"
                 size="sm"
                 value={s.hoverDelay}
                 onChange={(hoverDelay) => updateSettings({ hoverDelay })}
                 options={[
-                  { value: "fast", label: t("Schnell") },
-                  { value: "normal", label: t("Normal") },
-                  { value: "patient", label: t("Geduldig") },
+                  { value: "fast", label: "Fast" },
+                  { value: "normal", label: "Normal" },
+                  { value: "patient", label: "Patient" },
                 ]}
               />
             </Row>
           </motion.div>
         )}
       </AnimatePresence>
-      <Row label={t("Mit Windows starten")}>
+      <Row label="Start with Windows">
         {auto !== null && (
           <Switch
-            label={t("Mit Windows starten")}
+            label="Start with Windows"
             checked={auto}
             onChange={(v) => {
               setAuto(v);
@@ -331,11 +318,11 @@ function General() {
           />
         )}
       </Row>
-      <Row label={t("Tastenkürzel")} hint={t("Öffnet und schließt die Notch von überall")}>
+      <Row label="Shortcut" hint="Opens and closes the notch from anywhere">
         <span className="flex items-center gap-1 text-caption text-label-2">
           <Keyboard size={13} weight="bold" className="text-label-3" />
-          {["Strg", "Alt", "Leertaste"].map((k) => (
-            <kbd key={k} className="rounded-[5px] bg-fill-2 px-1.5 py-0.5 font-sans text-caption">{t(k)}</kbd>
+          {["Ctrl", "Alt", "Space"].map((k) => (
+            <kbd key={k} className="rounded-[5px] bg-fill-2 px-1.5 py-0.5 font-sans text-caption">{k}</kbd>
           ))}
         </span>
       </Row>
@@ -353,31 +340,31 @@ function Display() {
   useEffect(() => {
     void display.monitors().then(setMonitors);
   }, []);
-  const label = (m: MonitorInfo, i: number) => `${m.primary ? t("Hauptbildschirm") : t("Bildschirm {n}", { n: i + 1 })} · ${m.width}×${m.height}`;
+  const label = (m: MonitorInfo, i: number) => `${m.primary ? "Main display" : `Display ${i + 1}`} · ${m.width}×${m.height}`;
 
   const visibilityHint: Record<typeof d.visibility, string> = {
-    always: t("Bleibt über jedem Fenster, auch im Vollbild"),
-    "hide-fullscreen": t("Verschwindet bei Spielen, Videos und Präsentationen"),
-    "slim-fullscreen": t("Schrumpft bei Vollbild-Apps auf eine dünne Linie"),
+    always: "Stays above every window, even in full screen",
+    "hide-fullscreen": "Hides during games, videos and presentations",
+    "slim-fullscreen": "Shrinks to a thin line during full-screen apps",
   };
 
   return (
     <Group id="settings-display">
-      <Row label={t("Sichtbarkeit")} hint={visibilityHint[d.visibility] ?? visibilityHint.always}>
+      <Row label="Visibility" hint={visibilityHint[d.visibility] ?? visibilityHint.always}>
         <Segmented
           id="display-visibility"
           size="sm"
           value={d.visibility}
           onChange={(visibility) => updateSettings((cur) => ({ display: { ...cur.display, visibility } }))}
           options={[
-            { value: "always", label: t("Immer oben") },
-            { value: "hide-fullscreen", label: t("Vollbild: aus") },
-            { value: "slim-fullscreen", label: t("Vollbild: dünn") },
+            { value: "always", label: "Always on top" },
+            { value: "hide-fullscreen", label: "Full screen: hide" },
+            { value: "slim-fullscreen", label: "Slim in full screen" },
           ]}
         />
       </Row>
       {monitors.length > 1 && (
-        <Row label={t("Monitor")}>
+        <Row label="Monitor">
           <Select
             width="w-52"
             value={d.monitor ?? monitors.find((m) => m.primary)?.name ?? monitors[0].name}
@@ -387,20 +374,20 @@ function Display() {
         </Row>
       )}
       {d.offset !== 0 && (
-        <Row label={t("Position")} hint={t("Notch an der Kopfzeile oder geschlossen ziehen, um sie zu verschieben")}>
+        <Row label="Position" hint="Drag the notch (closed, or by its header) to move it">
           <Button onClick={() => updateSettings((cur) => ({ display: { ...cur.display, offset: 0 } }))}>
             <span className="flex items-center gap-1.5">
-              <ArrowsInLineHorizontal size={13} weight="bold" /> {t("Zur Mitte")}
+              <ArrowsInLineHorizontal size={13} weight="bold" /> Center
             </span>
           </Button>
         </Row>
       )}
       <Row
-        label={t("Geschlossen")}
+        label="Closed"
         hint={
           d.idleStyle === "line"
-            ? t("Nur eine dünne Linie – Musik und Co. bleiben verborgen, ein abgelaufener Timer klappt trotzdem auf")
-            : t("Die Notch zeigt Musik, Timer und Co.")
+            ? "Just a thin line – music etc. stay hidden, a finished timer still opens it"
+            : "The notch shows music, timers and more"
         }
       >
         <Segmented
@@ -409,17 +396,17 @@ function Display() {
           value={d.idleStyle}
           onChange={(idleStyle) => updateSettings((cur) => ({ display: { ...cur.display, idleStyle } }))}
           options={[
-            { value: "notch", label: t("Notch") },
-            { value: "line", label: t("Linie") },
+            { value: "notch", label: "Notch" },
+            { value: "line", label: "Line" },
           ]}
         />
       </Row>
-      <Row label={t("Fokus-Modus")} hint={t("Klicks gehen durch. 3× schnell auf die Notch klicken schaltet um – oder im Tray-Menü.")}>
-        <Switch label={t("Fokus-Modus")} checked={focus} onChange={setFocusMode} />
+      <Row label="Focus mode" hint="Clicks pass through. Click the notch 3× quickly to toggle – or use the tray menu.">
+        <Switch label="Focus mode" checked={focus} onChange={setFocusMode} />
       </Row>
       <Row
-        label={t("Fokus-Darstellung")}
-        hint={d.focusStyle === "line" ? t("Nur eine dünne Linie am Rand, ohne Musik und Co.") : t("Halb durchsichtig, Musik und Co. bleiben sichtbar")}
+        label="Focus look"
+        hint={d.focusStyle === "line" ? "Just a thin line at the edge, no music etc." : "Half transparent, music etc. stay visible"}
       >
         <Segmented
           id="focus-style"
@@ -427,14 +414,14 @@ function Display() {
           value={d.focusStyle}
           onChange={(focusStyle) => updateSettings((cur) => ({ display: { ...cur.display, focusStyle } }))}
           options={[
-            { value: "dim", label: t("Durchsichtig") },
-            { value: "line", label: t("Linie") },
+            { value: "dim", label: "Transparent" },
+            { value: "line", label: "Line" },
           ]}
         />
       </Row>
       <Row
-        label={t("Gaming-Modus")}
-        hint={t("FPS und Auslastung in der geschlossenen Notch")}
+        label="Gaming mode"
+        hint="FPS and usage in the closed notch"
       >
         <Segmented
           id="gaming-mode"
@@ -442,30 +429,30 @@ function Display() {
           value={s.gaming.mode}
           onChange={(mode) => updateSettings({ gaming: { mode } })}
           options={[
-            { value: "off", label: t("Aus") },
-            { value: "fullscreen", label: t("Bei Vollbild") },
-            { value: "on", label: t("Immer") },
+            { value: "off", label: "Off" },
+            { value: "fullscreen", label: "In full screen" },
+            { value: "on", label: "Always" },
           ]}
         />
       </Row>
       {fpsError === "no-admin" && <FpsUnlockRow />}
       {fpsError === "relogin" && (
-        <Row label={t("FPS freischalten")} hint={t("Fertig – einmal ab- und wieder anmelden, dann laufen die FPS")}>
+        <Row label="Unlock FPS" hint="Done – sign out and back in once, then FPS work">
           <SignOut size={18} weight="bold" className="text-orange" />
         </Row>
       )}
-      <Row label={t("Aufnahme-Punkte")} hint={t("Grün: Mikrofon/Kamera aktiv · Rot: Bildschirm wird aufgenommen")}>
-        <Switch label={t("Aufnahme-Punkte")} checked={s.privacyDots} onChange={(privacyDots) => updateSettings({ privacyDots })} />
+      <Row label="Recording dots" hint="Green: microphone/camera in use · Red: screen is being recorded">
+        <Switch label="Recording dots" checked={s.privacyDots} onChange={(privacyDots) => updateSettings({ privacyDots })} />
       </Row>
-      <Row label={t("Design")} hint={t("Klassisch behält den ursprünglichen Look. Techno nutzt die neue Schrift.")}>
+      <Row label="Design" hint="Classic keeps the original look. Techno uses the new fonts.">
         <Segmented
           id="clock-design"
           size="sm"
           value={s.design}
           onChange={(design) => updateSettings({ design })}
           options={[
-            { value: "classic", label: t("Klassisch") },
-            { value: "techno", label: t("Techno") },
+            { value: "classic", label: "Classic" },
+            { value: "techno", label: "Techno" },
           ]}
         />
       </Row>
@@ -479,35 +466,35 @@ function Presentation() {
   const presenting = usePresenting();
   const recording = privacy.use().screen;
   return (
-    <Group title={t("Präsentationsmodus")} id="settings-presentation">
+    <Group title="Presentation mode" id="settings-presentation">
       <Row
-        label={t("Präsentationsmodus")}
-        hint={presenting && !manual ? t("Aktiv – Bildschirmaufnahme erkannt") : t("Blendet Zwischenablage, Kontostände und Tresor aus")}
+        label="Presentation mode"
+        hint={presenting && !manual ? "On – screen recording detected" : "Hides clipboard, balances and vault"}
       >
-        <Switch label={t("Präsentationsmodus")} checked={presenting} onChange={togglePresentation} />
+        <Switch label="Presentation mode" checked={presenting} onChange={togglePresentation} />
       </Row>
-      <Row label={t("Bei Bildschirmaufnahme")} hint={t("Teams, Discord, OBS … – schaltet sich danach wieder ab")}>
+      <Row label="While recording the screen" hint="Teams, Discord, OBS … – turns off again afterwards">
         <Switch
-          label={t("Bei Bildschirmaufnahme")}
+          label="While recording the screen"
           checked={auto}
           onChange={(on) => updateSettings((cur) => ({ presentation: { ...cur.presentation, auto: on } }))}
         />
       </Row>
       {auto && recording && !presenting && (
-        <Row label={t("Für diese Aufnahme aus")} hint={t("Schaltet sich bei der nächsten wieder ein")} />
+        <Row label="Off for this recording" hint="Turns on again next time" />
       )}
     </Group>
   );
 }
 
 const discordStatus: Record<string, string> = {
-  off: "Aus – Tool „Discord“ einschalten",
-  "no-config": "Client-ID und Secret fehlen",
-  "no-client": "Discord läuft nicht",
-  connecting: "Verbinde …",
-  authorizing: "In Discord bestätigen",
-  ready: "Verbunden",
-  error: "Fehler",
+  off: "Off – turn on the “Discord” tool",
+  "no-config": "Client ID and secret missing",
+  "no-client": "Discord isn't running",
+  connecting: "Connecting …",
+  authorizing: "Confirm in Discord",
+  ready: "Connected",
+  error: "Error",
 };
 
 /** Discord call: your own app in the developer portal (the only way Discord grants voice scopes). */
@@ -518,18 +505,18 @@ function Discord() {
   const save = () => updateSettings({ discord: { clientId: id.trim() } });
   return (
     <Group title="Discord" id="settings-discord">
-      <Row label={t("Status")} hint={state.error ? tBackend(state.error) : undefined}>
-        <span className={`text-caption ${state.status === "ready" ? "text-green" : "text-label-2"}`}>{t(discordStatus[state.status] ?? state.status)}</span>
+      <Row label="Status" hint={state.error ?? undefined}>
+        <span className={`text-caption ${state.status === "ready" ? "text-green" : "text-label-2"}`}>{discordStatus[state.status] ?? state.status}</span>
       </Row>
-      <Row label={t("Client-ID")}>
+      <Row label="Client ID">
         <div className="flex items-center gap-1.5">
           <TextField value={id} onChange={setId} onSubmit={save} placeholder="123456789012345678" width="w-40" />
-          {id.trim() !== s.discord.clientId && <Button onClick={save}>{t("Sichern")}</Button>}
+          {id.trim() !== s.discord.clientId && <Button onClick={save}>Save</Button>}
         </div>
       </Row>
-      <SecretRow name="discord.secret" label={t("Client-Secret")} onSaved={reconnectDiscord} />
+      <SecretRow name="discord.secret" label="Client secret" onSaved={reconnectDiscord} />
       <div className="px-3 py-2 text-caption text-label-3">
-        {t("discord.com/developers → New Application → OAuth2: Client-ID und Client-Secret kopieren und unter Redirects http://localhost eintragen und speichern. Beim ersten Verbinden fragt Discord einmal nach.")}
+        discord.com/developers → New Application → OAuth2: copy the client ID and client secret, add http://localhost under Redirects and save. Discord asks once on the first connection.
       </div>
     </Group>
   );
@@ -540,7 +527,7 @@ const durations: { value: string; label: string }[] = [
   { value: "5", label: "5 s" },
   { value: "15", label: "15 s" },
   { value: "30", label: "30 s" },
-  { value: "-1", label: "Bis Stopp" },
+  { value: "-1", label: "Until stopped" },
 ];
 
 /** Timer alarm: sound, volume, duration, with preview. */
@@ -560,11 +547,11 @@ function Alarm() {
 
   return (
     <Group id="settings-alarm">
-      <Row label={t("Alarm-Ton")}>
+      <Row label="Alarm sound">
         <div className="flex items-center gap-1.5">
           <button
-            aria-label={previewing ? t("Stopp") : t("Probehören")}
-            title={previewing ? t("Stopp") : t("Probehören")}
+            aria-label={previewing ? "Stop" : "Preview"}
+            title={previewing ? "Stop" : "Preview"}
             onClick={() => {
               if (!previewing) return preview();
               stopAlarm();
@@ -581,18 +568,18 @@ function Alarm() {
               set({ sound });
               preview({ ...a, sound });
             }}
-            options={alarmSounds.map((o) => ({ ...o, label: t(o.label) }))}
+            options={alarmSounds}
           />
         </div>
       </Row>
-      <Row label={t("Lautstärke")}>
+      <Row label="Volume">
         <div className="flex w-52 items-center gap-2">
-          <Slider label={t("Lautstärke")} value={Math.round(a.volume * 100)} min={5} max={100} step={5} onChange={(v) => set({ volume: v / 100 })} />
+          <Slider label="Volume" value={Math.round(a.volume * 100)} min={5} max={100} step={5} onChange={(v) => set({ volume: v / 100 })} />
           <span className="tabular w-8 text-right text-caption text-label-2">{Math.round(a.volume * 100)}</span>
         </div>
       </Row>
-      <Row label={t("Dauer")} hint={t("Wie lange der Alarm klingelt")}>
-        <Segmented id="alarm-duration" size="sm" value={String(a.duration)} onChange={(v) => set({ duration: Number(v) as AlarmDuration })} options={durations.map((o) => ({ ...o, label: t(o.label) }))} />
+      <Row label="Duration" hint="How long the alarm rings">
+        <Segmented id="alarm-duration" size="sm" value={String(a.duration)} onChange={(v) => set({ duration: Number(v) as AlarmDuration })} options={durations} />
       </Row>
     </Group>
   );
@@ -600,17 +587,17 @@ function Alarm() {
 
 /** AI usage: which plans are shown. Data comes from the signed-in apps. */
 const usageSources: { id: UsageId | "grok"; hint: string; available: boolean }[] = [
-  { id: "claude", hint: "Über die Anmeldung von Claude Code", available: true },
-  { id: "codex", hint: "Über die Anmeldung der Codex CLI", available: true },
-  { id: "gemini", hint: "Über die Anmeldung der Gemini CLI", available: true },
-  { id: "cursor", hint: "Über die Anmeldung der Cursor-App", available: true },
-  { id: "grok", hint: "xAI bietet keinen Abruf der Abo-Limits", available: false },
+  { id: "claude", hint: "Via your Claude Code sign-in", available: true },
+  { id: "codex", hint: "Via your Codex CLI sign-in", available: true },
+  { id: "gemini", hint: "Via your Gemini CLI sign-in", available: true },
+  { id: "cursor", hint: "Via your Cursor app sign-in", available: true },
+  { id: "grok", hint: "xAI offers no way to read plan limits", available: false },
 ];
 
 function UsageProviders() {
   const usage = settings.use().usage;
   return (
-    <Group title={t("AI-Nutzung")} id="settings-usage">
+    <Group title="AI Usage" id="settings-usage">
       {usageSources.map((src) => (
         <Row
           key={src.id}
@@ -619,7 +606,7 @@ function UsageProviders() {
               <BrandLogo id={src.id} size={14} /> {brandName[src.id]}
             </span>
           }
-          hint={t(src.hint)}
+          hint={src.hint}
         >
           {src.available ? (
             <Switch
@@ -628,7 +615,7 @@ function UsageProviders() {
               onChange={(on) => updateSettings((cur) => ({ usage: { ...cur.usage, [src.id]: on } }))}
             />
           ) : (
-            <span className="text-caption text-label-4">{t("Nicht verfügbar")}</span>
+            <span className="text-caption text-label-4">Not available</span>
           )}
         </Row>
       ))}
@@ -640,15 +627,15 @@ function UsageProviders() {
 function FpsUnlockRow() {
   const [state, setState] = useState<"idle" | "busy" | "ok" | "relogin" | "cancelled" | "failed">("idle");
   const hint = {
-    idle: t("Einmalige Windows-Abfrage, danach nie wieder Administratorrechte"),
-    busy: t("Bitte die Windows-Abfrage bestätigen …"),
-    ok: t("Freigeschaltet – die FPS laufen"),
-    relogin: t("Fertig – einmal ab- und wieder anmelden, dann laufen die FPS"),
-    cancelled: t("Abgebrochen"),
-    failed: t("Hat nicht geklappt – Akari Notch einmal als Administrator starten"),
+    idle: "One Windows prompt, never needs admin rights again",
+    busy: "Please confirm the Windows prompt …",
+    ok: "Unlocked – FPS are running",
+    relogin: "Done – sign out and back in once, then FPS work",
+    cancelled: "Cancelled",
+    failed: "Didn't work – start Akari Notch once as administrator",
   }[state];
   return (
-    <Row label={t("FPS freischalten")} hint={hint}>
+    <Row label="Unlock FPS" hint={hint}>
       {state === "ok" || state === "relogin" ? (
         <CheckCircle size={18} weight="fill" className="text-green" />
       ) : (
@@ -659,7 +646,7 @@ function FpsUnlockRow() {
             void unlockFps().then(setState);
           }}
         >
-          {t("Freischalten")}
+          Unlock
         </Button>
       )}
     </Row>
@@ -671,8 +658,8 @@ function Weather() {
   const { weather: w, units } = settings.use();
   const [searching, setSearching] = useState(false);
   return (
-    <Group title={t("Wetter")} id="settings-weather">
-      <Row label={t("Standort")} hint={w?.auto ? t("Ungefähr, aus deiner IP-Adresse") : undefined}>
+    <Group title="Weather" id="settings-weather">
+      <Row label="Location" hint={w?.auto ? "Approximate, from your IP address" : undefined}>
         <Segmented<"auto" | "manual">
           id="weather-mode"
           size="sm"
@@ -684,12 +671,12 @@ function Weather() {
             } else setSearching(true);
           }}
           options={[
-            { value: "auto", label: t("Automatisch") },
-            { value: "manual", label: t("Manuell") },
+            { value: "auto", label: "Automatic" },
+            { value: "manual", label: "Manual" },
           ]}
         />
       </Row>
-      <Row label={t("Einheit")}>
+      <Row label="Unit">
         <Segmented
           id="temp-unit"
           size="sm"
@@ -701,8 +688,8 @@ function Weather() {
           ]}
         />
       </Row>
-      <Row label={t("Ort")}>
-        <Button onClick={() => setSearching((v) => !v)}>{w?.name ?? t("Wird erkannt …")}</Button>
+      <Row label="City">
+        <Button onClick={() => setSearching((v) => !v)}>{w?.name ?? "Detecting …"}</Button>
       </Row>
       <AnimatePresence initial={false}>
         {searching && (
@@ -750,10 +737,10 @@ function Tools() {
             >
               <DotsSixVertical size={13} weight="bold" className="-ml-1 text-label-4 transition-colors group-hover:text-label-3" />
               <tab.icon size={15} weight="bold" className={tool.enabled ? "text-label-2" : "text-label-4"} />
-              <span className={`flex-1 text-body select-none ${tool.enabled ? "text-label" : "text-label-3"}`}>{t(tab.label)}</span>
+              <span className={`flex-1 text-body select-none ${tool.enabled ? "text-label" : "text-label-3"}`}>{tab.label}</span>
               <div onPointerDown={(e) => e.stopPropagation()}>
                 <Switch
-                  label={t(tab.label)}
+                  label={tab.label}
                   checked={tool.enabled}
                   onChange={(enabled) => {
                     if (!enabled && enabledCount <= 1) return;
@@ -802,10 +789,10 @@ function SecretRow({ name, label, hint, onSaved }: { name: SecretName; label: st
             </motion.span>
           )}
         </AnimatePresence>
-        <TextField secret value={value} onChange={setValue} onSubmit={() => void save()} placeholder={stored ? t("Gespeichert") : t("Einfügen")} width="w-40" />
+        <TextField secret value={value} onChange={setValue} onSubmit={() => void save()} placeholder={stored ? "Saved" : "Paste"} width="w-40" />
         {(value || stored) && (
           <Button onClick={() => void save()} disabled={!value && !stored}>
-            {value ? t("Sichern") : t("Löschen")}
+            {value ? "Save" : "Delete"}
           </Button>
         )}
       </div>

@@ -13,9 +13,8 @@ import {
   useRemaining,
   type TimerMode,
 } from "./store";
-import { t } from "../../i18n";
 
-const modeLabel: Record<TimerMode, string> = { focus: "Fokus", break: "Pause" };
+const modeLabel: Record<TimerMode, string> = { focus: "Focus", break: "Break" };
 
 /*
  *   [Focus | Break]               15  25  45  [37]  [✎]
@@ -54,7 +53,7 @@ function FinishedView() {
         ) : (
           <CheckCircle size={15} weight="fill" />
         )}
-        <span className="font-heading">{t(s.mode === "focus" ? "Fokus abgelaufen" : "Pause abgelaufen")}</span>
+        <span className="font-heading">{s.mode === "focus" ? "Focus finished" : "Break finished"}</span>
         <span className="font-medium text-label-3">· {formatClock(s.duration)}</span>
       </div>
       <div className="flex items-center gap-4">
@@ -76,11 +75,11 @@ function FinishedView() {
             transition={content.exit}
           >
             {ring ? (
-              <RoundButton label={t("Alarm stoppen")} onClick={timerActions.silence} tint={tint}>
+              <RoundButton label="Stop alarm" onClick={timerActions.silence} tint={tint}>
                 <SpeakerSimpleSlash size={17} weight="fill" />
               </RoundButton>
             ) : (
-              <RoundButton label={t("Schließen")} onClick={timerActions.dismiss}>
+              <RoundButton label="Close" onClick={timerActions.dismiss}>
                 <X size={16} weight="bold" />
               </RoundButton>
             )}
@@ -160,8 +159,8 @@ function SetupView() {
                 </button>
               ))}
               <button
-                aria-label={t("Eigene Zeit")}
-                title={t("Eigene Zeit (oder Mausrad über der Zeit)")}
+                aria-label="Custom time"
+                title="Custom time (or scroll over the time)"
                 onClick={() => setEditing(true)}
                 className="pressable pressable-fill flex size-6 items-center justify-center rounded-full text-label-3 hover:text-label-2"
               >
@@ -176,7 +175,7 @@ function SetupView() {
       <div className="flex items-center gap-4">
         <span
           ref={clockRef}
-          title={editable ? t("Mausrad: ±1 min, Shift: ±5 min") : undefined}
+          title={editable ? "Scroll: ±1 min, Shift: ±5 min" : undefined}
           className="tabular text-[40px] leading-none font-semibold tracking-[-0.03em]"
           style={{ color: tint }}
         >
@@ -192,11 +191,11 @@ function SetupView() {
           />
         </div>
         <div className="flex gap-1.5">
-          <RoundButton label={t("Zurücksetzen")} onClick={timerActions.reset} disabled={editable}>
+          <RoundButton label="Reset" onClick={timerActions.reset} disabled={editable}>
             <ArrowCounterClockwise size={16} weight="bold" />
           </RoundButton>
           <RoundButton
-            label={running ? t("Pause") : t("Start")}
+            label={running ? "Pause" : "Start"}
             onClick={running ? timerActions.pause : timerActions.start}
             tint={tint}
           >
@@ -265,7 +264,7 @@ function MinutesInput(props: { initial: number; tint: string; onDone: (minutes: 
       </div>
       <button
         type="submit"
-        aria-label={t("Übernehmen")}
+        aria-label="Apply"
         disabled={!valid}
         className="pressable flex size-6 items-center justify-center rounded-full disabled:opacity-30"
         style={{ color: props.tint, backgroundColor: `color-mix(in srgb, ${props.tint} 18%, transparent)` }}
@@ -290,7 +289,7 @@ function Segmented({ value, onChange }: { value: TimerMode; onChange: (m: TimerM
           {m === value && (
             <motion.span layoutId="timer-mode" className="absolute inset-0 rounded-full bg-fill-3" transition={springs.snappy} />
           )}
-          <span className="relative">{t(modeLabel[m])}</span>
+          <span className="relative">{modeLabel[m]}</span>
         </button>
       ))}
     </div>

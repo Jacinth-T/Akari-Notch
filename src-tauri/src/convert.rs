@@ -92,7 +92,7 @@ pub async fn convert_files(paths: Vec<String>, target: String, quality: Option<u
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), String> {
     if !Path::new(&path).exists() {
-        return Err("Datei nicht mehr vorhanden".into());
+        return Err("File no longer exists".into());
     }
     // `explorer <file>` opens it with the associated app, without a console window.
     Command::new("explorer").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
@@ -103,7 +103,7 @@ pub fn open_path(path: String) -> Result<(), String> {
 pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
     let files: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| p.exists()).collect();
     if files.is_empty() {
-        return Err("Dateien nicht mehr vorhanden".into());
+        return Err("Files no longer exist".into());
     }
     arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&files)).map_err(|e| e.to_string())
 }
@@ -129,7 +129,7 @@ pub fn reveal_file(path: String) -> Result<(), String> {
 fn convert_one(input: &Path, target: &str, quality: u8, max_size: Option<u32>) -> Result<PathBuf, String> {
     let ext = extension(input);
     if ext == target || (ext == "jpeg" && target == "jpg") || (ext == "htm" && target == "html") || (ext == "markdown" && target == "md") {
-        return Err("Ist schon in diesem Format".into());
+        return Err("Already in this format".into());
     }
     let output = free_path(input, target);
     match kind_of(&ext) {
@@ -137,13 +137,13 @@ fn convert_one(input: &Path, target: &str, quality: u8, max_size: Option<u32>) -
         "audio" | "video" => convert_media(input, &output, target, quality)?,
         "document" => crate::documents::convert_document(input, &output, &ext, target)?,
         "table" => crate::documents::convert_table(input, &output, &ext, target)?,
-        _ => return Err("Format wird nicht unterstützt".into()),
+        _ => return Err("Format not supported".into()),
     }
     Ok(output)
 }
 
 fn convert_image(input: &Path, output: &Path, target: &str, quality: u8, max_size: Option<u32>) -> Result<(), String> {
-    let mut img = image::open(input).map_err(|_| "Bild konnte nicht gelesen werden".to_string())?;
+    let mut img = image::open(input).map_err(|_| "Cannot read image".to_string())?;
     let longest = |i: &DynamicImage| i.width().max(i.height());
     if let Some(max) = max_size.filter(|&m| m > 0 && longest(&img) > m) {
         img = img.resize(max, max, image::imageops::FilterType::Lanczos3);
@@ -153,7 +153,7 @@ fn convert_image(input: &Path, output: &Path, target: &str, quality: u8, max_siz
         img = img.resize(256, 256, image::imageops::FilterType::Lanczos3);
     }
 
-    let file = File::create(output).map_err(|e| format!("Kann nicht speichern: {e}"))?;
+    let file = File::create(output).map_err(|e| format!("Cannot save: {e}"))?;
     let mut writer = BufWriter::new(file);
     let result = match target {
         // JPEG has no transparency: flatten onto white instead of black.
@@ -168,12 +168,12 @@ fn convert_image(input: &Path, output: &Path, target: &str, quality: u8, max_siz
         _ => {
             drop(writer);
             let _ = std::fs::remove_file(output);
-            return Err("Zielformat für Bilder nicht verfügbar".into());
+            return Err("Target format not available for images".into());
         }
     };
     result.map_err(|e| {
         let _ = std::fs::remove_file(output);
-        format!("Umwandlung fehlgeschlagen: {e}")
+        format!("Conversion failed: {e}")
     })
 }
 
@@ -226,7 +226,7 @@ fn flatten_white(img: &DynamicImage) -> image::RgbImage {
 }
 
 fn convert_media(input: &Path, output: &Path, target: &str, quality: u8) -> Result<(), String> {
-    let ffmpeg = ffmpeg().ok_or("Für Audio/Video wird ffmpeg benötigt")?;
+    let ffmpeg = ffmpeg().ok_or("Audio/video needs ffmpeg")?;
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-hide_banner").arg("-loglevel").arg("error").arg("-n").arg("-i").arg(input);
 
@@ -241,18 +241,18 @@ fn convert_media(input: &Path, output: &Path, target: &str, quality: u8) -> Resu
         "mp4" => cmd.args(["-c:v", "libx264", "-crf", &crf, "-preset", "medium", "-c:a", "aac", "-movflags", "+faststart"]),
         "webm" => cmd.args(["-c:v", "libvpx-vp9", "-crf", &crf, "-b:v", "0", "-c:a", "libopus"]),
         "gif" => cmd.args(["-vf", "fps=15,scale=480:-1:flags=lanczos", "-loop", "0"]),
-        _ => return Err("Zielformat für Audio/Video nicht verfügbar".into()),
+        _ => return Err("Target format not available for audio/video".into()),
     };
     cmd.arg(output);
     hide_console(&mut cmd);
 
-    let out = cmd.output().map_err(|e| format!("ffmpeg startet nicht: {e}"))?;
+    let out = cmd.output().map_err(|e| format!("ffmpeg won't start: {e}"))?;
     if out.status.success() {
         Ok(())
     } else {
         let _ = std::fs::remove_file(output);
         let msg = String::from_utf8_lossy(&out.stderr);
-        Err(msg.lines().last().unwrap_or("ffmpeg-Fehler").chars().take(120).collect())
+        Err(msg.lines().last().unwrap_or("ffmpeg error").chars().take(120).collect())
     }
 }
 
@@ -298,7 +298,7 @@ fn kind_of(ext: &str) -> &'static str {
 /// "Photo.png" → "Photo.webp", or "Photo (1).webp" if taken.
 fn free_path(input: &Path, ext: &str) -> PathBuf {
     let dir = input.parent().unwrap_or(Path::new("."));
-    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Datei".into());
+    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
     let mut candidate = dir.join(format!("{stem}.{ext}"));
     let mut n = 1;
     while candidate.exists() {

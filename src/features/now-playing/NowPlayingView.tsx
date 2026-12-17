@@ -13,7 +13,6 @@ import { requestSize } from "../../notch/size";
 import { findTab } from "../../notch/tabs";
 import { MIXER_MAX_ROWS, MIXER_ROW, MixerList, MixerToggle, useMixer } from "./Mixer";
 import { Equalizer } from "./Equalizer";
-import { t } from "../../i18n";
 
 /** Body line-height (18 px) + vertical padding (2 × 2 px) inside the lyrics clip box. */
 const LYRICS_BOX_H = 18 + 4;
@@ -53,7 +52,7 @@ export function NowPlayingView() {
       <div className="flex items-center gap-3">
         <button
           onClick={() => void media.openSource()}
-          title={source ? t("In {app} öffnen", { app: source }) : t("App öffnen")}
+          title={source ? `Open in ${source}` : "Open app"}
           className="group/source pressable flex min-w-0 flex-1 items-center gap-3 rounded-[12px] text-left"
         >
           <Artwork np={np} />
@@ -85,7 +84,7 @@ export function NowPlayingView() {
               animate={{ opacity: 1, transition: fade }}
               exit={{ opacity: 0, transition: fade }}
             >
-              {showLyrics && hasLyrics ? t("Songtexte") : t("Mixer")}
+              {showLyrics && hasLyrics ? "Lyrics" : "Mixer"}
             </motion.span>
           </AnimatePresence>
         </div>
@@ -267,10 +266,10 @@ function Progress({ np }: { np: NowPlaying }) {
 function Controls({ playing }: { playing: boolean }) {
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <IconButton label={t("Zurück")} onClick={media.previous}>
+      <IconButton label="Previous" onClick={media.previous}>
         <SkipBack size={16} weight="fill" />
       </IconButton>
-      <IconButton size="md" label={playing ? t("Pause") : t("Abspielen")} onClick={media.toggle}>
+      <IconButton size="md" label={playing ? "Pause" : "Play"} onClick={media.toggle}>
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.span
             key={playing ? "pause" : "play"}
@@ -284,7 +283,7 @@ function Controls({ playing }: { playing: boolean }) {
           </motion.span>
         </AnimatePresence>
       </IconButton>
-      <IconButton label={t("Weiter")} onClick={media.next}>
+      <IconButton label="Next" onClick={media.next}>
         <SkipForward size={16} weight="fill" />
       </IconButton>
     </div>
@@ -307,7 +306,7 @@ function IconButton(props: { label: string; size?: "sm" | "md"; onClick: () => v
 
 function Empty() {
   return (
-    <div className="flex h-full items-center justify-center font-heading text-body text-label-3">{t("Gerade läuft nichts")}</div>
+    <div className="flex h-full items-center justify-center font-heading text-body text-label-3">Nothing playing</div>
   );
 }
 

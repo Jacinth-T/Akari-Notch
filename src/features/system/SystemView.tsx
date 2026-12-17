@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import { Cpu, WifiHigh, type Icon } from "@phosphor-icons/react";
 import { GpuIcon, RamIcon } from "../../ui/icons";
 import { content } from "../../design/motion";
-import { locale, t } from "../../i18n";
+import { LOCALE } from "../../lib/format";
 import { HISTORY, system, useSystemShown } from "./store";
 
 /*
@@ -20,7 +20,7 @@ export function SystemView() {
   useSystemShown();
   const { stats: s, history: h, tick } = system.use();
   if (!s) return null;
-  const gb = (b: number) => (b / 1024 ** 3).toLocaleString(locale(), { maximumFractionDigits: 1 });
+  const gb = (b: number) => (b / 1024 ** 3).toLocaleString(LOCALE, { maximumFractionDigits: 1 });
   const mem = (s.memUsed / s.memTotal) * 100;
 
   return (
@@ -33,7 +33,7 @@ export function SystemView() {
           tick={tick}
           icon={GpuIcon}
           label="GPU"
-          detail={[s.gpuName, s.gpuMemTotal ? `${gb(s.gpuMemUsed)} / ${gb(s.gpuMemTotal)} GB` : null].filter(Boolean).join(" · ") || t("Nicht verfügbar")}
+          detail={[s.gpuName, s.gpuMemTotal ? `${gb(s.gpuMemUsed)} / ${gb(s.gpuMemTotal)} GB` : null].filter(Boolean).join(" · ") || "Not available"}
           values={h.gpu}
           max={100}
           value={s.gpu === null ? "–" : `${Math.round(s.gpu)} %`}
@@ -47,7 +47,7 @@ export function SystemView() {
           detail="1.1.1.1"
           values={h.ping}
           max={Math.max(60, ...h.ping.filter(Number.isFinite))}
-          value={s.ping === null ? t("Offline") : `${s.ping} ms`}
+          value={s.ping === null ? "Offline" : `${s.ping} ms`}
           level={s.ping === null ? 100 : s.ping >= 150 ? 95 : s.ping >= 60 ? 70 : 0}
         />
       </div>

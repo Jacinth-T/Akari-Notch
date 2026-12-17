@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createStore } from "../lib/store";
+import { LOCALE } from "../lib/format";
 import { isNative } from "./native";
 
 /*
@@ -28,7 +29,7 @@ export function takeDropped(): string[] | null {
 export async function pasteFiles(): Promise<boolean> {
   const paths = isNative
     ? await invoke<string[]>("clipboard_paste_files").catch(() => [])
-    : [`C:\\Users\\Demo\\Pictures\\Notch\\Eingefügt ${new Date().toLocaleTimeString("de-DE").replaceAll(":", "-")}.png`];
+    : [`C:\\Users\\Demo\\Pictures\\Notch\\Pasted ${new Date().toLocaleTimeString(LOCALE).replaceAll(":", "-")}.png`];
   if (paths.length === 0) return false;
   drop.set({ dragging: false, dropped: paths });
   return true;

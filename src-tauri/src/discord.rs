@@ -218,8 +218,8 @@ impl Session {
                     self.authorize().await
                 }
                 "AUTHORIZE" => {
-                    let msg = data["message"].as_str().unwrap_or("Abgelehnt");
-                    Err(if msg.contains("redirect_uri") || msg.contains("Redirect URI") { "Im Portal http://localhost als Redirect eintragen".into() } else { msg.to_string() })
+                    let msg = data["message"].as_str().unwrap_or("Declined");
+                    Err(if msg.contains("redirect_uri") || msg.contains("Redirect URI") { "Add http://localhost as a redirect in the developer portal".into() } else { msg.to_string() })
                 }
                 _ => Ok(()),
             };
@@ -227,7 +227,7 @@ impl Session {
         match (cmd, evt) {
             ("DISPATCH", "READY") => self.login().await?,
             ("AUTHORIZE", _) => {
-                let code = data["code"].as_str().ok_or("Kein Code")?.to_string();
+                let code = data["code"].as_str().ok_or("No code received")?.to_string();
                 let token = self.exchange(&[("grant_type", "authorization_code"), ("code", &code)]).await?;
                 self.command("AUTHENTICATE", json!({ "access_token": token }), None).await?;
             }
@@ -307,7 +307,7 @@ impl Session {
 
     /// Fetches an OAuth token (code or refresh token) and stores the new refresh token.
     async fn exchange(&self, grant: &[(&str, &str)]) -> Res<String> {
-        let secret = secrets::read("discord.secret").ok_or("Client-Secret fehlt")?;
+        let secret = secrets::read("discord.secret").ok_or("Client secret missing")?;
         let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
         let mut last = String::new();
         for redirect in [None, Some(REDIRECT)] {
@@ -323,16 +323,16 @@ impl Session {
                 .body(body)
                 .send()
                 .await
-                .map_err(|_| "Keine Verbindung".to_string())?;
+                .map_err(|_| "No connection".to_string())?;
             let ok = res.status().is_success();
             let json: Value = res.json().await.unwrap_or_default();
             if ok {
                 if let Some(refresh) = json["refresh_token"].as_str() {
                     let _ = secrets::secret_set("discord.token".into(), refresh.into());
                 }
-                return json["access_token"].as_str().map(String::from).ok_or_else(|| "Kein Token".into());
+                return json["access_token"].as_str().map(String::from).ok_or_else(|| "No token received".into());
             }
-            last = json["error_description"].as_str().or(json["error"].as_str()).unwrap_or("Token abgelehnt").to_string();
+            last = json["error_description"].as_str().or(json["error"].as_str()).unwrap_or("Token rejected").to_string();
         }
         Err(last)
     }

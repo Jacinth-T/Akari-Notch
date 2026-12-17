@@ -1,30 +1,29 @@
-import { t } from "../../i18n";
 
 /** Rust error code → short sentence. */
 export function errorText(code: string): string {
   switch (code) {
     case "missing":
-      return t("Name und Passwort fehlen");
+      return "Name and password are missing";
     case "secret":
-      return t("Schlüssel ungültig");
+      return "Invalid key";
     case "not-otp":
-      return t("Kein 2FA-QR-Code");
+      return "Not a 2FA QR code";
     case "no-image":
-      return t("Kein Bild in der Zwischenablage");
+      return "No image in the clipboard";
     case "no-qr":
-      return t("Kein QR-Code erkannt");
+      return "No QR code found";
     case "no-scan":
-      return t("Erst QR-Code einfügen oder Schlüssel eingeben");
+      return "Paste a QR code or enter the key first";
     case "clipboard":
-      return t("Zwischenablage belegt, nochmal versuchen");
+      return "Clipboard busy, try again";
     case "hello-cancel":
-      return t("Abgebrochen");
+      return "Cancelled";
     case "hello-failed":
-      return t("Windows Hello hat nicht geklappt");
+      return "Windows Hello didn't work";
     case "hello-missing":
-      return t("Windows-Hello-Schlüssel fehlt");
+      return "Windows Hello key is missing";
     case "unreadable":
-      return t("Tresor nicht lesbar");
+      return "Vault can't be read";
     default:
       return code;
   }

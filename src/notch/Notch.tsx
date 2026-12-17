@@ -19,7 +19,6 @@ import { nav, navigate } from "./nav";
 import { update } from "../lib/update";
 import { findTab, settingsTab, tabs, type NotchTab } from "./tabs";
 import { holdOpen, pinned, togglePin, useNotchState, type NotchStatus } from "./useNotchState";
-import { t } from "../i18n";
 import { timer } from "../features/timer/store";
 import { useFullscreen } from "../features/system/gaming";
 import { checkFreshness, requestAppsFocus } from "../features/apps/store";
@@ -295,7 +294,7 @@ export function Notch() {
                 animate={{ opacity: 1, transform: "translateY(0px)", filter: "blur(0px)", transition: content.enter }}
                 exit={{ opacity: 0, transform: "translateY(-4px)", filter: "blur(4px)", transition: content.exit }}
               >
-                <Header tabId={tab.id} title={t(tab.label)} onDragStart={drag.onPointerDown} />
+                <Header tabId={tab.id} title={tab.label} onDragStart={drag.onPointerDown} />
                 <div className="relative min-h-0 flex-1 overflow-clip">
                   <AnimatePresence mode="popLayout" initial={false}>
                     <motion.div
@@ -357,10 +356,10 @@ function Header({ tabId, title, onDragStart }: { tabId: string; title: string; o
       <div className="flex items-center gap-1">
         {/* Tools render here via <HeaderActions> (src/notch/header.tsx). The grid stacks old and new during a switch. */}
         <div ref={(el) => headerSlot.set(el)} className="grid" />
-        <HeaderButton label={t("Fokus-Modus (3× klicken zum Beenden)")} onClick={() => setFocusMode(true)}>
+        <HeaderButton label="Focus mode (click 3× to exit)" onClick={() => setFocusMode(true)}>
           <Selection size={14} weight="bold" />
         </HeaderButton>
-        <HeaderButton label={isPinned ? t("Lösen") : t("Offen halten")} active={isPinned} onClick={togglePin}>
+        <HeaderButton label={isPinned ? "Unpin" : "Keep open"} active={isPinned} onClick={togglePin}>
           <PushPin size={14} weight={isPinned ? "fill" : "bold"} />
         </HeaderButton>
       </div>
@@ -381,7 +380,7 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
       {tabs.map((tab) => (
         <DockButton
           key={tab.id}
-          label={t(tab.label)}
+          label={tab.label}
           icon={tab.icon}
           active={tab.id === activeId}
           onClick={() => {
@@ -396,7 +395,7 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
       ))}
       <span aria-hidden className="mx-1.5 h-4 w-px bg-separator" />
       <DockButton
-        label={t(settingsTab.label)}
+        label={settingsTab.label}
         icon={GearSix}
         active={inSettings}
         badge={badge}

@@ -8,7 +8,6 @@ import { navigate } from "../../notch/nav";
 import { clipboard } from "../../platform/clipboard";
 import { settings } from "../../settings/store";
 import { providerInfo, streamChat, type ChatMessage } from "./providers";
-import { t, tBackend } from "../../i18n";
 
 /** The conversation only lives until restart (no history on disk); × clears it. */
 const chat = createStore<ChatMessage[]>([]);
@@ -16,9 +15,9 @@ const chat = createStore<ChatMessage[]>([]);
 localStorage.removeItem("notch:ask-chat");
 
 const quick: { icon: Icon; label: string; prompt: (text: string) => string }[] = [
-  { icon: TextAlignLeft, label: "Zusammenfassen", prompt: (text) => t("Fasse kurz zusammen: {x}", { x: text }) },
-  { icon: NotePencil, label: "Umformulieren", prompt: (text) => t("Formuliere klarer um: {x}", { x: text }) },
-  { icon: Translate, label: "Ins Englische", prompt: (text) => t("Übersetze ins Englische: {x}", { x: text }) },
+  { icon: TextAlignLeft, label: "Summarize", prompt: (text) => `Summarize briefly: ${text}` },
+  { icon: NotePencil, label: "Rephrase", prompt: (text) => `Rephrase this more clearly: ${text}` },
+  { icon: Translate, label: "To German", prompt: (text) => `Translate into German: ${text}` },
 ];
 
 /*
@@ -73,7 +72,7 @@ export function AskView() {
       }, abort.current.signal);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      setError(msg === "no-key" ? t("Kein API-Schlüssel für {p} – in den Einstellungen eintragen.", { p: providerInfo[provider].label }) : tBackend(msg));
+      setError(msg === "no-key" ? `No API key for ${providerInfo[provider].label} – add one in Settings.` : msg);
       // Remove the empty reply bubble again.
       chat.set((m) => (m.at(-1)?.content === "" ? m.slice(0, -1) : m));
     } finally {
@@ -84,7 +83,7 @@ export function AskView() {
   const runQuick = (q: (typeof quick)[number]) => {
     const latest = clipboard.get().find((c) => c.kind === "text" || c.kind === "link");
     if (!latest) {
-      setError(t("Zuerst einen Text kopieren – die Schnellaktionen arbeiten mit der Zwischenablage."));
+      setError("Copy some text first – quick actions work with the clipboard.");
       return;
     }
     void send(q.prompt(latest.text));
@@ -95,13 +94,13 @@ export function AskView() {
       <HeaderActions>
         <button
           onClick={() => navigate("settings", "ask")}
-          title={t("Modell in den Einstellungen ändern")}
+          title="Change model in Settings"
           className="mr-1 max-w-40 truncate text-caption text-label-3 hover:text-label-2"
         >
           {config.model || providerInfo[provider].label}
         </button>
         <HeaderButton
-          label={t("Chat leeren")}
+          label="Clear chat"
           disabled={messages.length === 0}
           onClick={() => {
             abort.current?.abort();
@@ -117,7 +116,7 @@ export function AskView() {
       <div ref={list} className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:none]">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3">
-            <span className="font-heading text-body text-label-2">{t("Frag etwas oder nutze die Zwischenablage")}</span>
+            <span className="font-heading text-body text-label-2">Ask anything or use the clipboard</span>
             <div className="flex gap-1.5">
               {quick.map((q) => (
                 <button
@@ -125,7 +124,7 @@ export function AskView() {
                   onClick={() => runQuick(q)}
                   className="pressable pressable-fill flex h-7 items-center gap-1.5 rounded-full bg-fill-1 px-3 text-footnote text-label-2"
                 >
-                  <q.icon size={13} weight="bold" /> {t(q.label)}
+                  <q.icon size={13} weight="bold" /> {q.label}
                 </button>
               ))}
             </div>
@@ -150,7 +149,7 @@ export function AskView() {
           >
             {error}{" "}
             <button onClick={() => navigate("settings", "ask")} className="underline underline-offset-2 hover:text-label">
-              {t("Einstellungen")}
+              Settings
             </button>
           </motion.div>
         )}
@@ -167,7 +166,7 @@ export function AskView() {
           ref={input}
           value={draft}
           rows={1}
-          placeholder={t("Frag etwas …")}
+          placeholder="Ask anything …"
           onChange={(e) => {
             setDraft(e.target.value);
             // Grows up to 3 lines.
@@ -183,13 +182,13 @@ export function AskView() {
           className="max-h-[54px] min-h-[18px] flex-1 resize-none bg-transparent font-sans py-0.5 text-body text-label outline-none [scrollbar-width:none] placeholder:text-label-4"
         />
         {streaming ? (
-          <button type="button" aria-label={t("Stopp")} onClick={() => abort.current?.abort()} className="pressable flex size-6 shrink-0 items-center justify-center rounded-full bg-fill-3 text-label">
+          <button type="button" aria-label="Stop" onClick={() => abort.current?.abort()} className="pressable flex size-6 shrink-0 items-center justify-center rounded-full bg-fill-3 text-label">
             <Stop size={11} weight="fill" />
           </button>
         ) : (
           <button
             type="submit"
-            aria-label={t("Senden")}
+            aria-label="Send"
             disabled={!draft.trim()}
             className="pressable flex size-6 shrink-0 items-center justify-center rounded-full bg-label text-black transition-opacity duration-150 disabled:opacity-25"
           >
@@ -221,7 +220,7 @@ function Bubble({ message, streaming }: { message: ChatMessage; streaming: boole
         {streaming && <span className="ml-0.5 inline-block h-3.5 w-[2px] translate-y-[2px] animate-pulse bg-label-2" />}
         {!user && !streaming && message.content && (
           <button
-            aria-label={t("Kopieren")}
+            aria-label="Copy"
             onClick={() => {
               void navigator.clipboard.writeText(message.content);
               setCopied(true);
@@ -229,7 +228,7 @@ function Bubble({ message, streaming }: { message: ChatMessage; streaming: boole
             }}
             className="pressable mt-1 flex items-center gap-1 text-caption text-label-4 opacity-0 group-hover:opacity-100 hover:text-label-2"
           >
-            {copied ? <Check size={11} weight="bold" /> : <Copy size={11} weight="bold" />} {copied ? t("Kopiert") : t("Kopieren")}
+            {copied ? <Check size={11} weight="bold" /> : <Copy size={11} weight="bold" />} {copied ? "Copied" : "Copy"}
           </button>
         )}
       </div>

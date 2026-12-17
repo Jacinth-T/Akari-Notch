@@ -24,7 +24,6 @@ import { convertFiles, probeFiles, revealFile, type ConvertResult, type DroppedF
 import { Button, Segmented, Slider } from "../../ui/controls";
 import { UnitsPanel } from "./units";
 import { HeaderActions } from "../../notch/header";
-import { t, tBackend } from "../../i18n";
 
 const kindIcon: Record<FileKind, Icon> = { image: ImageSquare, audio: FileAudio, video: FileVideo, document: FileText, table: Table, other: File };
 
@@ -60,8 +59,8 @@ export function ConvertView() {
           value={mode}
           onChange={setMode}
           options={[
-            { value: "files", label: t("Dateien") },
-            { value: "units", label: t("Einheiten") },
+            { value: "files", label: "Files" },
+            { value: "units", label: "Units" },
           ]}
         />
       </HeaderActions>
@@ -143,7 +142,7 @@ function FilesPanel() {
         transition={springs.snappy}
       >
         <UploadSimple size={22} weight="bold" className={dragging ? "text-label" : "text-label-3"} />
-        <span className="font-heading text-body text-label-2">{dragging ? t("Loslassen zum Umwandeln") : t("Bilder, Audio, Video, Dokumente oder Tabellen hierher ziehen")}</span>
+        <span className="font-heading text-body text-label-2">{dragging ? "Release to convert" : "Drag images, audio, video, documents or spreadsheets here"}</span>
         <PasteHint nothing={nothing} />
       </motion.div>
     );
@@ -163,7 +162,7 @@ function FilesPanel() {
             <div key={f.path} className="flex h-8 items-center gap-2.5 border-b border-separator px-3 last:border-0">
               <I size={15} weight="duotone" className={`shrink-0 ${skipped ? "text-label-4" : "text-label-2"}`} />
               <span className={`min-w-0 flex-1 truncate text-footnote transition-colors duration-150 ${skipped ? "text-label-3" : "text-label"}`}>{f.name}</span>
-              {skipped && <span className="text-caption text-label-4">{t("schon {f}", { f: target?.toUpperCase() ?? "" })}</span>}
+              {skipped && <span className="text-caption text-label-4">{`already ${target?.toUpperCase() ?? ""}`}</span>}
               <span className="tabular text-caption text-label-3">{formatBytes(f.size)}</span>
               <span className="flex w-4 justify-center">
                 {busy && !r && !skipped && (
@@ -173,7 +172,7 @@ function FilesPanel() {
                 )}
                 {r?.output && <CheckCircle size={14} weight="fill" className="text-green" />}
                 {r?.error && (
-                  <span title={tBackend(r.error)}>
+                  <span title={r.error}>
                     <WarningCircle size={14} weight="fill" className="text-red" />
                   </span>
                 )}
@@ -193,23 +192,23 @@ function FilesPanel() {
             exit={{ opacity: 0, transition: content.exit }}
           >
             <span className="min-w-0 flex-1 truncate text-footnote text-label-2">
-              {done.length > 0 && t(done.length === 1 ? "{n} Datei umgewandelt" : "{n} Dateien umgewandelt", { n: done.length })}
-              {failed.length > 0 && <span className="text-red">{done.length ? " · " : ""}{t("{n} fehlgeschlagen", { n: failed.length })} – {tBackend(failed[0].error!)}</span>}
+              {done.length > 0 && (done.length === 1 ? "1 file converted" : `${done.length} files converted`)}
+              {failed.length > 0 && <span className="text-red">{done.length ? " · " : ""}{`${failed.length} failed`} – {failed[0].error!}</span>}
             </span>
             {done[0]?.output && (
               <Button icon={FolderOpen} onClick={() => revealFile(done[0].output!)}>
-                {t("Anzeigen")}
+                Show
               </Button>
             )}
-            <Button onClick={reset}>{t("Neu")}</Button>
+            <Button onClick={reset}>New</Button>
           </motion.div>
         ) : (
           <motion.div key="options" className="flex flex-col gap-2" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: content.enter }} exit={{ opacity: 0, transition: content.exit }}>
             {!kind ? (
-              <div className="text-caption text-label-3">{t("Gemischte oder unbekannte Dateiarten – bitte nur eine Art auf einmal (z. B. nur Bilder oder nur Dokumente).")}</div>
+              <div className="text-caption text-label-3">Mixed or unknown file types – please one kind at a time (e.g. only images or only documents).</div>
             ) : needsFfmpeg && !ffmpeg ? (
               <div className="text-caption text-label-3">
-                {t("Für Audio/Video wird ffmpeg gebraucht:")} <span className="font-mono text-label-2">winget install Gyan.FFmpeg</span>
+                Audio/video needs ffmpeg: <span className="font-mono text-label-2">winget install Gyan.FFmpeg</span>
               </div>
             ) : (
               <div className="flex items-center gap-1">
@@ -229,21 +228,21 @@ function FilesPanel() {
 
             <div className="flex items-center gap-3">
               {kind === "image" && (
-                <Segmented id="convert-size" size="sm" value={size} onChange={setSize} options={sizes.map((o) => ({ ...o, label: t(o.label) }))} />
+                <Segmented id="convert-size" size="sm" value={size} onChange={setSize} options={sizes} />
               )}
               {showQuality && (
                 <div className="flex flex-1 items-center gap-2">
-                  <span className="text-caption text-label-3">{t("Qualität")}</span>
-                  <Slider label={t("Qualität")} value={quality} min={30} max={100} step={5} onChange={setQuality} />
+                  <span className="text-caption text-label-3">Quality</span>
+                  <Slider label="Quality" value={quality} min={30} max={100} step={5} onChange={setQuality} />
                   <span className="tabular w-7 text-right text-caption text-label-2">{quality}</span>
                 </div>
               )}
               <div className="ml-auto flex gap-1.5">
-                <button aria-label={t("Leeren")} onClick={reset} className="pressable pressable-fill flex size-7 items-center justify-center rounded-full text-label-3">
+                <button aria-label="Clear" onClick={reset} className="pressable pressable-fill flex size-7 items-center justify-center rounded-full text-label-3">
                   <X size={12} weight="bold" />
                 </button>
                 <Button primary disabled={!target || busy || pending.length === 0 || (needsFfmpeg && !ffmpeg)} onClick={() => void run()}>
-                  {busy ? t("Wandle um …") : pending.length > 1 ? t("{n} umwandeln", { n: pending.length }) : t("Umwandeln")}
+                  {busy ? "Converting …" : pending.length > 1 ? `Convert ${pending.length}` : "Convert"}
                 </Button>
               </div>
             </div>
@@ -259,7 +258,7 @@ function FilesPanel() {
             exit={{ opacity: 0 }}
             transition={fade}
           >
-            {t("Loslassen, um diese Dateien zu ersetzen")}
+            Release to replace these files
           </motion.div>
         )}
       </AnimatePresence>

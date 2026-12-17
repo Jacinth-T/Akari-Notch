@@ -52,7 +52,6 @@ export interface Settings {
   /** Discord call in the notch (local RPC, on = Discord tool enabled). The client secret is stored with the secrets. */
   discord: { clientId: string };
   alarm: { sound: AlarmSound; volume: number; duration: AlarmDuration };
-  language: "de" | "en";
   /** Temperature and clock format; picked from the Windows region on first start. */
   units: { temp: "c" | "f"; clock: "24" | "12" };
   /**
@@ -111,7 +110,6 @@ const defaults: Settings = {
   design: "classic",
   discord: { clientId: "" },
   alarm: { sound: "chime", volume: 0.7, duration: 5 },
-  language: "en",
   units: regionUnits(),
   presentation: { manual: false, auto: true },
   updates: { auto: true },
@@ -164,7 +162,7 @@ settings.set((s) => {
   const visibility = VALID_VISIBILITY.has(mergedDisplay.visibility) ? mergedDisplay.visibility : defaults.display.visibility;
   const design = VALID_DESIGN.has(s.design) ? s.design : defaults.design;
   const showLyrics = typeof s.showLyrics === "boolean" ? s.showLyrics : defaults.showLyrics;
-  return {
+  const next = {
     ...defaults,
     ...s,
     design,
@@ -180,7 +178,9 @@ settings.set((s) => {
     presentation: { ...defaults.presentation, ...s.presentation },
     updates: { ...defaults.updates, ...s.updates },
     ask: migrateAsk(s.ask),
-  };
+  } as Settings & { language?: unknown };
+  delete next.language;
+  return next;
 });
 
 /** Migrates the old shape ({ provider: "demo", model }) and adds missing providers. */

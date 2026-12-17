@@ -32,14 +32,14 @@ pub fn convert_document(input: &Path, output: &Path, ext: &str, target: &str) ->
         "html" => write_text(output, &to_html(&source, &title)),
         "docx" => write_docx(output, &source),
         "pdf" => print_pdf(&to_html(&source, &title), output),
-        _ => Err("Zielformat für Dokumente nicht verfügbar".into()),
+        _ => Err("Target format not available for documents".into()),
     }
 }
 
 pub fn convert_table(input: &Path, output: &Path, ext: &str, target: &str) -> Result<(), String> {
     let rows = read_table(input, ext)?;
     if rows.is_empty() {
-        return Err("Tabelle ist leer".into());
+        return Err("Spreadsheet is empty".into());
     }
     let title = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     match target {
@@ -48,7 +48,7 @@ pub fn convert_table(input: &Path, output: &Path, ext: &str, target: &str) -> Re
         "json" => write_json(output, &rows),
         "html" => write_text(output, &table_html(&rows, &title)),
         "pdf" => print_pdf(&table_html(&rows, &title), output),
-        _ => Err("Zielformat für Tabellen nicht verfügbar".into()),
+        _ => Err("Target format not available for spreadsheets".into()),
     }
 }
 
@@ -56,16 +56,16 @@ pub fn convert_table(input: &Path, output: &Path, ext: &str, target: &str) -> Re
 
 fn read_document(input: &Path, ext: &str) -> Result<Source, String> {
     let text = || {
-        let bytes = std::fs::read(input).map_err(|e| format!("Datei nicht lesbar: {e}"))?;
+        let bytes = std::fs::read(input).map_err(|e| format!("Cannot read file: {e}"))?;
         Ok::<_, String>(String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).into_owned())
     };
     Ok(match ext {
         "txt" => Source::Plain(text()?),
         "md" | "markdown" => Source::Markdown(text()?),
         "html" | "htm" => Source::Markdown(html_to_markdown(&text()?)),
-        "pdf" => Source::Plain(tidy_pdf_text(&pdf_extract::extract_text(input).map_err(|_| "PDF-Text nicht lesbar (evtl. nur Bilder/Scan)".to_string())?)),
+        "pdf" => Source::Plain(tidy_pdf_text(&pdf_extract::extract_text(input).map_err(|_| "Cannot read PDF text (maybe only images/scan)".to_string())?)),
         "docx" => Source::Markdown(docx_to_markdown(input)?),
-        _ => return Err("Format wird nicht unterstützt".into()),
+        _ => return Err("Format not supported".into()),
     })
 }
 
@@ -91,11 +91,11 @@ fn tidy_pdf_text(s: &str) -> String {
 /// Paragraphs from word/document.xml; headings and lists become Markdown.
 fn docx_to_markdown(input: &Path) -> Result<String, String> {
     use quick_xml::events::Event as X;
-    let file = std::fs::File::open(input).map_err(|e| format!("Datei nicht lesbar: {e}"))?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| "Keine gültige DOCX-Datei".to_string())?;
+    let file = std::fs::File::open(input).map_err(|e| format!("Cannot read file: {e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| "Not a valid DOCX file".to_string())?;
     let mut xml = String::new();
     zip.by_name("word/document.xml")
-        .map_err(|_| "Keine gültige DOCX-Datei".to_string())?
+        .map_err(|_| "Not a valid DOCX file".to_string())?
         .read_to_string(&mut xml)
         .map_err(|e| e.to_string())?;
 
@@ -155,7 +155,7 @@ fn docx_to_markdown(input: &Path) -> Result<String, String> {
                 _ => {}
             },
             Ok(X::Eof) => break,
-            Err(_) => return Err("DOCX-Inhalt nicht lesbar".into()),
+            Err(_) => return Err("Cannot read DOCX content".into()),
             _ => {}
         }
     }
@@ -234,7 +234,7 @@ fn decode_entities(s: &str) -> String {
 fn read_table(input: &Path, ext: &str) -> Result<Vec<Vec<String>>, String> {
     use calamine::Reader;
     if ext == "csv" || ext == "tsv" {
-        let bytes = std::fs::read(input).map_err(|e| format!("Datei nicht lesbar: {e}"))?;
+        let bytes = std::fs::read(input).map_err(|e| format!("Cannot read file: {e}"))?;
         let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)).into_owned();
         // Guess the delimiter: the most common one in the first line (German Excel uses ";").
         let first = text.lines().next().unwrap_or("");
@@ -242,11 +242,11 @@ fn read_table(input: &Path, ext: &str) -> Result<Vec<Vec<String>>, String> {
         let mut reader = csv::ReaderBuilder::new().delimiter(delimiter).has_headers(false).flexible(true).from_reader(text.as_bytes());
         return reader
             .records()
-            .map(|r| r.map(|rec| rec.iter().map(str::to_string).collect()).map_err(|_| "CSV nicht lesbar".to_string()))
+            .map(|r| r.map(|rec| rec.iter().map(str::to_string).collect()).map_err(|_| "Cannot read CSV".to_string()))
             .collect();
     }
-    let mut book = calamine::open_workbook_auto(input).map_err(|_| "Tabelle nicht lesbar".to_string())?;
-    let range = book.worksheet_range_at(0).ok_or("Tabelle hat kein Blatt")?.map_err(|_| "Tabelle nicht lesbar".to_string())?;
+    let mut book = calamine::open_workbook_auto(input).map_err(|_| "Cannot read spreadsheet".to_string())?;
+    let range = book.worksheet_range_at(0).ok_or("Spreadsheet has no sheet")?.map_err(|_| "Cannot read spreadsheet".to_string())?;
     Ok(range.rows().map(|row| row.iter().map(cell_text).collect()).collect())
 }
 
@@ -266,7 +266,7 @@ fn cell_text(c: &calamine::Data) -> String {
 // ── Writing ──────────────────────────────────────────────────────────────────
 
 fn write_text(output: &Path, text: &str) -> Result<(), String> {
-    std::fs::write(output, text).map_err(|e| format!("Kann nicht speichern: {e}"))
+    std::fs::write(output, text).map_err(|e| format!("Cannot save: {e}"))
 }
 
 fn md_parser(md: &str) -> Parser<'_> {
@@ -344,7 +344,7 @@ fn write_csv(output: &Path, rows: &[Vec<String>]) -> Result<(), String> {
         w.write_record(row).map_err(|e| e.to_string())?;
     }
     let bytes = w.into_inner().map_err(|e| e.to_string())?;
-    std::fs::write(output, bytes).map_err(|e| format!("Kann nicht speichern: {e}"))
+    std::fs::write(output, bytes).map_err(|e| format!("Cannot save: {e}"))
 }
 
 fn write_xlsx(output: &Path, rows: &[Vec<String>]) -> Result<(), String> {
@@ -363,7 +363,7 @@ fn write_xlsx(output: &Path, rows: &[Vec<String>]) -> Result<(), String> {
         }
     }
     sheet.autofit();
-    book.save(output).map_err(|e| format!("Kann nicht speichern: {e}"))
+    book.save(output).map_err(|e| format!("Cannot save: {e}"))
 }
 
 /// Detects numbers (also "1,5" from German CSV); "007" or postcodes stay text.
@@ -385,7 +385,7 @@ fn write_json(output: &Path, rows: &[Vec<String>]) -> Result<(), String> {
                 .iter()
                 .enumerate()
                 .map(|(i, h)| {
-                    let key = if h.is_empty() { format!("Spalte {}", i + 1) } else { h.clone() };
+                    let key = if h.is_empty() { format!("Column {}", i + 1) } else { h.clone() };
                     (key, serde_json::Value::String(row.get(i).cloned().unwrap_or_default()))
                 })
                 .collect();
@@ -467,7 +467,7 @@ fn write_docx(output: &Path, source: &Source) -> Result<(), String> {
         ("word/_rels/document.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>".into()),
         ("word/styles.xml", styles),
     ];
-    let file = std::fs::File::create(output).map_err(|e| format!("Kann nicht speichern: {e}"))?;
+    let file = std::fs::File::create(output).map_err(|e| format!("Cannot save: {e}"))?;
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let result = (|| -> zip::result::ZipResult<()> {
@@ -480,13 +480,13 @@ fn write_docx(output: &Path, source: &Source) -> Result<(), String> {
     })();
     result.map_err(|e| {
         let _ = std::fs::remove_file(output);
-        format!("Kann nicht speichern: {e}")
+        format!("Cannot save: {e}")
     })
 }
 
 /// Prints HTML to PDF with headless Edge (ships with Windows) or Chrome.
 fn print_pdf(html: &str, output: &Path) -> Result<(), String> {
-    let browser = pdf_browser().ok_or("Für PDF wird Microsoft Edge oder Chrome benötigt")?;
+    let browser = pdf_browser().ok_or("PDF needs Microsoft Edge or Chrome")?;
     let dir = std::env::temp_dir().join(format!("notch-pdf-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let page = dir.join("page.html");
@@ -502,13 +502,13 @@ fn print_pdf(html: &str, output: &Path) -> Result<(), String> {
         .arg(format!("--print-to-pdf={}", output.display()))
         .arg(format!("file:///{}", page.display().to_string().replace('\\', "/")));
     crate::convert::hide_console(&mut cmd);
-    let status = cmd.output().map_err(|e| format!("PDF-Druck startet nicht: {e}"))?;
+    let status = cmd.output().map_err(|e| format!("PDF printing failed to start: {e}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     if status.status.success() && output.metadata().is_ok_and(|m| m.len() > 0) {
         Ok(())
     } else {
         let _ = std::fs::remove_file(output);
-        Err("PDF konnte nicht erstellt werden".into())
+        Err("PDF could not be created".into())
     }
 }
 

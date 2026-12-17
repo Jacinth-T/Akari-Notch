@@ -1,15 +1,17 @@
-import { locale, t } from "../i18n";
 import { settings } from "../settings/store";
 
-/** Formatting in one place: numbers and times in the chosen language. */
+/** Fixed English locale so numbers, dates and weekdays stay consistent regardless of OS locale. */
+export const LOCALE = "en-GB";
+
+/** Formatting in one place: numbers and times. */
 
 const money = new Map<string, Intl.NumberFormat>();
 
 export function formatMoney(value: number, currency: string, opts: { signed?: boolean; compact?: boolean } = {}): string {
-  const key = `${locale()}|${currency}|${opts.signed}|${opts.compact}`;
+  const key = `${LOCALE}|${currency}|${opts.signed}|${opts.compact}`;
   let f = money.get(key);
   if (!f) {
-    f = new Intl.NumberFormat(locale(), {
+    f = new Intl.NumberFormat(LOCALE, {
       style: "currency",
       currency: currency || "EUR",
       signDisplay: opts.signed ? "exceptZero" : "auto",
@@ -22,7 +24,7 @@ export function formatMoney(value: number, currency: string, opts: { signed?: bo
 }
 
 export function formatPercent(value: number, signed = true): string {
-  return new Intl.NumberFormat(locale(), {
+  return new Intl.NumberFormat(LOCALE, {
     style: "percent",
     signDisplay: signed ? "exceptZero" : "auto",
     maximumFractionDigits: 2,
@@ -37,27 +39,27 @@ export function formatBytes(bytes: number, digits = 1): string {
     bytes /= 1024;
     i++;
   }
-  return `${bytes.toLocaleString(locale(), { maximumFractionDigits: i === 0 ? 0 : digits })} ${units[i]}`;
+  return `${bytes.toLocaleString(LOCALE, { maximumFractionDigits: i === 0 ? 0 : digits })} ${units[i]}`;
 }
 
 /** "in 2 Std. 13 Min." / "in 3 T. 4 Std." */
 export function formatIn(ms: number): string {
   const min = Math.max(0, Math.round(ms / 60_000));
-  if (min < 1) return t("gleich");
-  if (min < 60) return t("in {m} Min.", { m: min });
+  if (min < 1) return "now";
+  if (min < 60) return `in ${min} min`;
   const h = Math.floor(min / 60);
-  if (h < 24) return t("in {h} Std. {m} Min.", { h, m: min % 60 });
-  return t("in {d} T. {h} Std.", { d: Math.floor(h / 24), h: h % 24 });
+  if (h < 24) return `in ${h} h ${min % 60} min`;
+  return `in ${Math.floor(h / 24)} d ${h % 24} h`;
 }
 
 /** "vor 5 Min." */
 export function formatAgo(ms: number): string {
   const min = Math.round(ms / 60_000);
-  if (min < 1) return t("gerade eben");
-  if (min < 60) return t("vor {m} Min.", { m: min });
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
   const h = Math.floor(min / 60);
-  if (h < 24) return t("vor {h} Std.", { h });
-  return t("vor {d} T.", { d: Math.floor(h / 24) });
+  if (h < 24) return `${h} h ago`;
+  return `${Math.floor(h / 24)} d ago`;
 }
 
 /** Weather data comes in °C; shown in the unit from the settings. "22°" */
@@ -74,7 +76,7 @@ export function formatWind(kmh: number): string {
 /** Clock time in 24 h or 12 h; `period` is "AM"/"PM" (empty in 24 h) for a smaller second line. */
 export function formatTimeParts(date: Date | number, clockFormat?: "24" | "12"): { time: string; period: string } {
   const h12 = (clockFormat ?? settings.get().units.clock) === "12";
-  const parts = new Intl.DateTimeFormat(locale(), { hour: h12 ? "numeric" : "2-digit", minute: "2-digit", hour12: h12 }).formatToParts(date);
+  const parts = new Intl.DateTimeFormat(LOCALE, { hour: h12 ? "numeric" : "2-digit", minute: "2-digit", hour12: h12 }).formatToParts(date);
   const period = parts.find((p) => p.type === "dayPeriod")?.value ?? "";
   const time = parts
     .filter((p) => p.type !== "dayPeriod")

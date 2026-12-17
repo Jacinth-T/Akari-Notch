@@ -3,14 +3,13 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowClockwise, Key, WarningCircle } from "@phosphor-icons/react";
 import { DepotIcon } from "../../ui/icons";
 import { content, fade, spin, springs } from "../../design/motion";
-import { formatAgo, formatMoney, formatPercent, formatTime } from "../../lib/format";
+import { formatAgo, formatMoney, formatPercent, formatTime, LOCALE } from "../../lib/format";
 import { createStore } from "../../lib/store";
 import { HeaderActions, HeaderButton } from "../../notch/header";
 import { navigate } from "../../notch/nav";
 import { fetchTrading, type TradingData } from "../../platform/services";
 import { settings } from "../../settings/store";
 import { Button, Empty, Segmented, Skeleton } from "../../ui/controls";
-import { locale, t } from "../../i18n";
 import { usePresenting } from "../privacy/store";
 
 /** Amounts in presentation mode: percentages stay, money is hidden. */
@@ -21,10 +20,10 @@ const POLL_MS = 30_000;
 
 type Range = "1d" | "7d" | "30d" | "all";
 const ranges: { value: Range; label: string }[] = [
-  { value: "1d", label: "1T" },
-  { value: "7d", label: "7T" },
-  { value: "30d", label: "30T" },
-  { value: "all", label: "Alles" },
+  { value: "1d", label: "1D" },
+  { value: "7d", label: "7D" },
+  { value: "30d", label: "30D" },
+  { value: "all", label: "All" },
 ];
 const range = createStore<Range>("1d", { persist: "trading-range" });
 
@@ -48,9 +47,9 @@ export function TradingView() {
 
   const actions = (
     <HeaderActions>
-      {env === "demo" && <span className="mr-1 rounded-full bg-fill-2 px-1.5 text-caption text-label-2">{t("Demo")}</span>}
-      {data && <Segmented id="trading-range" size="sm" value={r} onChange={range.set} options={ranges.map((o) => ({ ...o, label: t(o.label) }))} />}
-      <HeaderButton label={updatedAt ? t("Aktualisiert {ago}", { ago: formatAgo(Date.now() - updatedAt) }) : t("Aktualisieren")} onClick={refresh}>
+      {env === "demo" && <span className="mr-1 rounded-full bg-fill-2 px-1.5 text-caption text-label-2">Demo</span>}
+      {data && <Segmented id="trading-range" size="sm" value={r} onChange={range.set} options={ranges} />}
+      <HeaderButton label={updatedAt ? `Updated ${formatAgo(Date.now() - updatedAt)}` : "Refresh"} onClick={refresh}>
         <motion.span className="flex" animate={{ rotate: loading ? 360 : 0 }} transition={loading ? spin : { duration: 0 }}>
           <ArrowClockwise size={14} weight="bold" />
         </motion.span>
@@ -62,9 +61,9 @@ export function TradingView() {
     return (
       <Empty
         icon={Key}
-        title={t("Trading 212 verbinden")}
-        text={t("API-Schlüssel in Trading 212 erstellen (Einstellungen → API), Rechte: Konto + Portfolio.")}
-        action={<Button primary onClick={() => navigate("settings", "trading")}>{t("Schlüssel eintragen")}</Button>}
+        title="Connect Trading 212"
+        text="Create an API key in Trading 212 (Settings → API), permissions: Account + Portfolio."
+        action={<Button primary onClick={() => navigate("settings", "trading")}>Add key</Button>}
       />
     );
   }
@@ -84,26 +83,26 @@ export function TradingView() {
           {today ? (
             <Change value={today.change} pct={today.pct} money={money(today.change, data.currency, { signed: true })} suffix={today.label} />
           ) : (
-            <div className="text-footnote text-label-3">{t("Tagesänderung ab dem nächsten Abruf")}</div>
+            <div className="text-footnote text-label-3">Daily change from the next refresh</div>
           )}
         </div>
-        <Chart series={series} money={(v) => money(v, data.currency, { signed: true })} rangeLabel={t(ranges.find((x) => x.value === r)!.label)} />
+        <Chart series={series} money={(v) => money(v, data.currency, { signed: true })} rangeLabel={ranges.find((x) => x.value === r)!.label} />
       </div>
 
       <div className="mt-3 grid grid-cols-[1fr_1fr_1.45fr_1fr] gap-1.5">
-        <Stat label={t("Cash")} value={money(data.cash, data.currency)} />
-        <Stat label={t("Investiert")} value={money(data.invested, data.currency)} />
+        <Stat label="Cash" value={money(data.cash, data.currency)} />
+        <Stat label="Invested" value={money(data.invested, data.currency)} />
         <Stat
-          label={t("Offen")}
+          label="Open"
           value={money(data.unrealized, data.currency, { signed: true })}
           sub={openPct !== null ? formatPercent(openPct) : undefined}
           tone={data.unrealized}
         />
-        <Stat label={t("Realisiert")} value={money(data.realized, data.currency, { signed: true })} tone={data.realized} />
+        <Stat label="Realized" value={money(data.realized, data.currency, { signed: true })} tone={data.realized} />
       </div>
 
       <div className="-mx-2 mt-2 min-h-0 flex-1 overflow-y-auto px-2 [scrollbar-width:none]">
-        {data.positions.length === 0 && <div className="py-4 text-center text-caption text-label-3">{t("Keine offenen Positionen")}</div>}
+        {data.positions.length === 0 && <div className="py-4 text-center text-caption text-label-3">No open positions</div>}
         {data.positions.map((p, i) => {
           const pct = p.cost > 0 ? (p.pnl / p.cost) * 100 : 0;
           return (
@@ -113,7 +112,7 @@ export function TradingView() {
               initial={{ opacity: 0, transform: "translateY(4px)" }}
               animate={{ opacity: 1, transform: "translateY(0px)" }}
               transition={{ ...content.enter, delay: 0.03 * i }}
-              title={hidden ? undefined : `${p.quantity.toLocaleString(locale())} ${t("Stk.")} · Ø ${p.averagePrice.toLocaleString(locale())} → ${p.currentPrice.toLocaleString(locale())} ${p.priceCurrency}`}
+              title={hidden ? undefined : `${p.quantity.toLocaleString(LOCALE)} pcs · Ø ${p.averagePrice.toLocaleString(LOCALE)} → ${p.currentPrice.toLocaleString(LOCALE)} ${p.priceCurrency}`}
             >
               <div className="min-w-0 flex-1">
                 <div className="truncate text-footnote font-semibold text-label">{p.ticker}</div>
@@ -177,11 +176,11 @@ function useTrading(env: "live" | "demo") {
 function todayChange(d: TradingData): { change: number; pct: number | null; label: string } | null {
   const pnlNow = d.unrealized + d.realized;
   const prev = d.history.length >= 2 ? d.history.at(-2)! : null;
-  if (prev) return { change: pnlNow - prev.pnl, pct: prev.value > 0 ? ((pnlNow - prev.pnl) / prev.value) * 100 : null, label: t("heute") };
+  if (prev) return { change: pnlNow - prev.pnl, pct: prev.value > 0 ? ((pnlNow - prev.pnl) / prev.value) * 100 : null, label: "today" };
   const first = d.intraday[0];
   if (first && d.intraday.length >= 2) {
     const since = formatTime(first.t);
-    return { change: pnlNow - first.pnl, pct: first.value > 0 ? ((pnlNow - first.pnl) / first.value) * 100 : null, label: t("seit {time}", { time: since }) };
+    return { change: pnlNow - first.pnl, pct: first.value > 0 ? ((pnlNow - first.pnl) / first.value) * 100 : null, label: `since ${since}` };
   }
   return null;
 }
@@ -244,7 +243,7 @@ function Chart({ series, money, rangeLabel }: { series: number[]; money: (v: num
     return (
       <div className="flex h-[74px] w-[210px] shrink-0 flex-col justify-end gap-1.5">
         <div className="h-px w-full border-t border-dashed border-fill-3" />
-        <span className="text-right text-caption text-label-3">{t("Verlauf entsteht – ab jetzt wird gespeichert")}</span>
+        <span className="text-right text-caption text-label-3">History builds up – recording from now on</span>
       </div>
     );
   }
@@ -276,7 +275,7 @@ function Chart({ series, money, rangeLabel }: { series: number[]; money: (v: num
         </AnimatePresence>
       </svg>
       <span className="tabular text-caption text-label-3">
-        {t("G/V")} <span className={tone(path.delta)}>{money(path.delta)}</span> · {rangeLabel}
+        P/L <span className={tone(path.delta)}>{money(path.delta)}</span> · {rangeLabel}
       </span>
     </div>
   );
@@ -314,22 +313,22 @@ function LoadingState() {
 }
 
 const errorText: Record<string, string> = {
-  unauthorized: "Schlüssel ungültig – bitte neu eintragen.",
-  forbidden: "Dem Schlüssel fehlen Rechte. Benötigt: Konto-Daten und Portfolio.",
+  unauthorized: "Invalid key – please enter it again.",
+  forbidden: "The key lacks permissions. Needed: account data and portfolio.",
 };
 
 function ErrorState({ code, onRetry }: { code: string; onRetry: () => void }) {
-  const text = errorText[code] ? t(errorText[code]) : code.startsWith("network:") ? t("Keine Verbindung zu Trading 212 ({e}).", { e: code.slice(8) }) : code;
+  const text = errorText[code] ? errorText[code] : code.startsWith("network:") ? `No connection to Trading 212 (${code.slice(8)}).` : code;
   const isKey = code in errorText;
   return (
     <Empty
       icon={isKey ? Key : WarningCircle}
-      title={isKey ? t("Zugang prüfen") : t("Depot nicht erreichbar")}
+      title={isKey ? "Check access" : "Portfolio unavailable"}
       text={text}
       action={
         <div className="flex gap-2">
-          {isKey && <Button onClick={() => navigate("settings", "trading")}>{t("Einstellungen")}</Button>}
-          <Button primary onClick={onRetry} icon={DepotIcon}>{t("Erneut laden")}</Button>
+          {isKey && <Button onClick={() => navigate("settings", "trading")}>Settings</Button>}
+          <Button primary onClick={onRetry} icon={DepotIcon}>Reload</Button>
         </div>
       }
     />

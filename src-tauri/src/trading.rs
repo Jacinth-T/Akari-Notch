@@ -205,7 +205,7 @@ pub async fn trading_fetch(env: String, today: String, app: AppHandle, state: St
 async fn get<T: for<'de> Deserialize<'de>>(client: &reqwest::Client, url: &str, auth: &str) -> Result<T, String> {
     let res = client.get(url).header("Authorization", auth).send().await.map_err(|e| format!("network:{e}"))?;
     match res.status().as_u16() {
-        200 => res.json::<T>().await.map_err(|e| format!("network:Antwort unlesbar ({e})")),
+        200 => res.json::<T>().await.map_err(|e| format!("network:Unreadable response ({e})")),
         401 => Err("unauthorized".into()),
         403 => Err("forbidden".into()),
         429 => Err("rate".into()),

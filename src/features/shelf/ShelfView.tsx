@@ -7,7 +7,6 @@ import { formatBytes } from "../../lib/format";
 import { drop, pasteFiles, takeDropped, usePasteFiles } from "../../platform/drop";
 import { HeaderActions, HeaderButton } from "../../notch/header";
 import { copyFiles, filePreview, openFile, probeFiles, revealFile, type DroppedFile, type FileKind } from "../../platform/services";
-import { t } from "../../i18n";
 
 /*
  * Shelf: put files on the notch and later open them with one click,
@@ -62,7 +61,7 @@ export function ShelfView() {
           transition={springs.snappy}
         >
           <Tray size={22} weight="bold" className={dragging ? "text-label" : "text-label-3"} />
-          <span className="font-heading text-body text-label-2">{dragging ? t("Loslassen zum Ablegen") : t("Dateien hierher ziehen")}</span>
+          <span className="font-heading text-body text-label-2">{dragging ? "Release to drop" : "Drag files here"}</span>
           <PasteHint nothing={nothing} />
         </motion.div>
       </div>
@@ -73,12 +72,12 @@ export function ShelfView() {
     <div className="relative flex h-full flex-col px-4 pt-1 pb-2">
       <HeaderActions>
         <span className="tabular mr-1 text-caption text-label-3">
-          {items.length} {items.length === 1 ? t("Datei") : t("Dateien")}
+          {items.length} {items.length === 1 ? "file" : "Files"}
         </span>
-        <HeaderButton label={copied === "all" ? t("Kopiert") : t("Alle kopieren")} onClick={() => void copyAll(items.map((i) => i.path), "all")}>
+        <HeaderButton label={copied === "all" ? "Copied" : "Copy all"} onClick={() => void copyAll(items.map((i) => i.path), "all")}>
           {copied === "all" ? <Check size={14} weight="bold" /> : <Copy size={14} weight="bold" />}
         </HeaderButton>
-        <HeaderButton label={t("Ablage leeren")} onClick={() => shelf.set([])}>
+        <HeaderButton label="Clear shelf" onClick={() => shelf.set([])}>
           <Trash size={14} weight="bold" />
         </HeaderButton>
       </HeaderActions>
@@ -96,7 +95,7 @@ export function ShelfView() {
             >
               <Card item={item} copied={copied === item.path} onCopy={() => void copyAll([item.path], item.path)} />
               <button
-                aria-label={t("Entfernen")}
+                aria-label="Remove"
                 onClick={() => shelf.set((l) => l.filter((x) => x.path !== item.path))}
                 className="pressable absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-fill-3 text-label-2 opacity-0 backdrop-blur-md group-hover:opacity-100 hover:text-label"
               >
@@ -115,7 +114,7 @@ export function ShelfView() {
             exit={{ opacity: 0 }}
             transition={fade}
           >
-            {t("Loslassen zum Ablegen")}
+            Release to drop
           </motion.div>
         )}
       </AnimatePresence>
@@ -134,7 +133,7 @@ function Card({ item, copied, onCopy }: { item: ShelfItem; copied: boolean; onCo
     <div className="relative flex size-full flex-col overflow-hidden rounded-[14px] bg-fill-1">
       <button
         onClick={() => void openFile(item.path)}
-        title={t("{name} öffnen", { name: item.name })}
+        title={`Open ${item.name}`}
         className="pressable relative flex min-h-0 flex-1 items-center justify-center overflow-hidden"
       >
         {preview ? (
@@ -148,9 +147,9 @@ function Card({ item, copied, onCopy }: { item: ShelfItem; copied: boolean; onCo
         <div className="flex items-center justify-between">
           <span className="tabular text-caption text-label-3">{formatBytes(item.size, 0)}</span>
           <span className="flex opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-            <IconBtn label={t("Im Explorer zeigen")} icon={FolderOpen} onClick={() => revealFile(item.path)} />
-            <IconBtn label={copied ? t("Kopiert") : t("Kopieren")} icon={copied ? Check : Copy} onClick={onCopy} />
-            <IconBtn label={t("Öffnen")} icon={ArrowSquareOut} onClick={() => void openFile(item.path)} />
+            <IconBtn label="Show in Explorer" icon={FolderOpen} onClick={() => revealFile(item.path)} />
+            <IconBtn label={copied ? "Copied" : "Copy"} icon={copied ? Check : Copy} onClick={onCopy} />
+            <IconBtn label="Open" icon={ArrowSquareOut} onClick={() => void openFile(item.path)} />
           </span>
         </div>
       </div>
@@ -163,7 +162,7 @@ export function PasteHint({ nothing }: { nothing: boolean }) {
   return (
     <button onClick={() => void pasteFiles()} className="pressable flex items-center gap-1 text-caption text-label-3 hover:text-label-2">
       <ClipboardText size={12} weight="bold" />
-      {nothing ? t("Keine Dateien in der Zwischenablage") : t("oder Strg+V zum Einfügen")}
+      {nothing ? "No files on the clipboard" : "or Ctrl+V to paste"}
     </button>
   );
 }

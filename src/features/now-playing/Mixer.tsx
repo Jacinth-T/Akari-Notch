@@ -4,7 +4,6 @@ import { CaretDown, SpeakerHigh, SpeakerLow, SpeakerNone, SpeakerSimpleSlash } f
 import { content, springs } from "../../design/motion";
 import { holdOpen } from "../../notch/useNotchState";
 import { mixer, systemControls, type AppVolume, type VolumeState } from "../../platform/services";
-import { t } from "../../i18n";
 
 /*
  * Volume per app (issue #4), like the Windows volume mixer:
@@ -149,7 +148,7 @@ function MuteButton(props: { icon: string | null; level: number; muted: boolean;
   const Speaker = speakerIcon(props.level, props.muted);
   return (
     <button
-      aria-label={props.muted ? t("Stummschaltung aufheben") : t("Stumm")}
+      aria-label={props.muted ? "Unmute" : "Mute"}
       title={props.label}
       onClick={props.onToggle}
       className="pressable relative flex size-7 shrink-0 items-center justify-center rounded-full"
@@ -190,8 +189,8 @@ export function MixerToggle({ open, onToggle }: { open: boolean; onToggle: () =>
     <button
       onClick={onToggle}
       aria-expanded={open}
-      aria-label={t("Lautstärke pro App")}
-      title={t("Lautstärke pro App")}
+      aria-label="Volume per app"
+      title="Volume per app"
       className={`pressable pressable-fill flex size-7 items-center justify-center rounded-full transition-colors duration-150 ${
         open ? "bg-fill-2 text-label" : "text-label-3 hover:text-label-2"
       }`}
@@ -220,7 +219,7 @@ export function MixerList({ data }: { data: MixerData }) {
     muted: a.muted,
     set: (patch) => data.setApp(a.id, patch),
   }));
-  if (sys) items.push({ key: "system", name: t("System"), icon: null, playing: false, level: sys.level, muted: sys.muted, set: data.setSystem });
+  if (sys) items.push({ key: "system", name: "System", icon: null, playing: false, level: sys.level, muted: sys.muted, set: data.setSystem });
   const rank = (i: Item) => (i.playing ? 0 : i.key === "system" ? 1 : 2);
   // Stable sort: apps keep Windows' order among themselves.
   items.sort((a, b) => rank(a) - rank(b));
@@ -241,7 +240,7 @@ export function MixerList({ data }: { data: MixerData }) {
             </motion.div>
           ))}
         </AnimatePresence>
-        {data.apps.length === 0 && <div className="py-2 text-center text-caption text-label-3">{t("Gerade spielt keine App Ton ab")}</div>}
+        {data.apps.length === 0 && <div className="py-2 text-center text-caption text-label-3">No app is playing sound</div>}
       </div>
     </motion.div>
   );
