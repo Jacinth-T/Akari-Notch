@@ -45,6 +45,8 @@ export interface Settings {
   privacyDots: boolean;
   /** Show the clock on the right edge of the closed notch while music plays. */
   clockWhileMusic: boolean;
+  /** Show synced lyrics in the media tab (via lrclib.net). */
+  showLyrics: boolean;
   /** Clock appearance: "classic" keeps Inter 12px, "techno" uses Audiowide 13px with fixed digit cells. */
   design: "classic" | "techno";
   /** Discord call in the notch (local RPC, on = Discord tool enabled). The client secret is stored with the secrets. */
@@ -105,6 +107,7 @@ const defaults: Settings = {
   gaming: { mode: "off" },
   privacyDots: false,
   clockWhileMusic: false,
+  showLyrics: false,
   design: "classic",
   discord: { clientId: "" },
   alarm: { sound: "chime", volume: 0.7, duration: 5 },
@@ -160,10 +163,12 @@ settings.set((s) => {
   const mergedDisplay = { ...defaults.display, ...s.display };
   const visibility = VALID_VISIBILITY.has(mergedDisplay.visibility) ? mergedDisplay.visibility : defaults.display.visibility;
   const design = VALID_DESIGN.has(s.design) ? s.design : defaults.design;
+  const showLyrics = typeof s.showLyrics === "boolean" ? s.showLyrics : defaults.showLyrics;
   return {
     ...defaults,
     ...s,
     design,
+    showLyrics,
     tools,
     trading: { ...defaults.trading, ...s.trading },
     usage: { ...defaults.usage, ...s.usage },

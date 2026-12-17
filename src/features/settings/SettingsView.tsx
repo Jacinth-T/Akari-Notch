@@ -281,6 +281,13 @@ function General() {
           onChange={(clockWhileMusic) => updateSettings({ clockWhileMusic })}
         />
       </Row>
+      <Row label={t("Songtexte anzeigen (lrclib.net)")}>
+        <Switch
+          label={t("Songtexte anzeigen (lrclib.net)")}
+          checked={s.showLyrics}
+          onChange={(showLyrics) => updateSettings({ showLyrics })}
+        />
+      </Row>
       <Row label={t("Öffnen")}>
         <Segmented
           id="open-mode"

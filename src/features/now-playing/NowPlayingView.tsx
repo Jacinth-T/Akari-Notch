@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform } from "motion/react";
 import { ArrowUpRight, MusicNoteSimple, Pause, Play, SkipBack, SkipForward } from "@phosphor-icons/react";
-import { artwork as artworkSwap, content, springs } from "../../design/motion";
+import { artwork as artworkSwap, content, fade, springs } from "../../design/motion";
 import { useSmoothArtwork } from "./artwork";
+import { useLyrics } from "./lyrics";
 import { livePosition, media, useNowPlaying, type NowPlaying } from "../../platform/media";
+import { settings } from "../../settings/store";
 import { holdOpen } from "../../notch/useNotchState";
 import { requestSize } from "../../notch/size";
 import { findTab } from "../../notch/tabs";
@@ -11,26 +13,38 @@ import { MIXER_MAX_ROWS, MIXER_ROW, MixerList, MixerToggle, useMixer } from "./M
 import { Equalizer } from "./Equalizer";
 import { t } from "../../i18n";
 
+/** Extra height when lyrics are enabled: mt-2 (8 px) + text-caption line-height (14 px). */
+const LYRICS_ROW = 8 + 14;
+
 /*
  * Layout like the expanded Dynamic Island:
  *   [Cover] Title / Artist                   [EQ]     ← click: open the playing app
  *   0:52 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ -3:10
  *                   ⏮      ⏯      ⏭               [⌄]
+ *   (optional synced lyric line)
  *   (mixer list, the notch grows down)
  */
 export function NowPlayingView() {
   const np = useNowPlaying();
+  const showLyrics = settings.use().showLyrics;
+  const lyricLine = useLyrics(np, showLyrics);
   const mix = useMixer();
   const [mixerOpen, setMixerOpen] = useState(false);
   const source = mix.source?.name;
 
   // The mixer grows the notch by its rows (at most MIXER_MAX_ROWS, then it scrolls).
   const rows = Math.min(MIXER_MAX_ROWS, (mix.system ? 1 : 0) + Math.max(1, mix.apps.length));
+  const lyricsExtra = showLyrics ? LYRICS_ROW : 0;
   useEffect(() => {
-    if (!mixerOpen || !np) return requestSize("media", null);
     const base = findTab("media")!.size;
-    requestSize("media", { w: base.w, h: base.h + rows * MIXER_ROW + 14 });
-  }, [mixerOpen, rows, !!np]);
+    if (mixerOpen && np) {
+      requestSize("media", { w: base.w, h: base.h + lyricsExtra + rows * MIXER_ROW + 14 });
+    } else if (lyricsExtra > 0) {
+      requestSize("media", { w: base.w, h: base.h + lyricsExtra });
+    } else {
+      requestSize("media", null);
+    }
+  }, [mixerOpen, rows, !!np, lyricsExtra]);
   useEffect(() => () => requestSize("media", null), []);
 
   if (!np) return <Empty />;
@@ -68,6 +82,23 @@ export function NowPlayingView() {
           <MixerToggle open={mixerOpen} onToggle={() => setMixerOpen((o) => !o)} />
         </div>
       </div>
+      {showLyrics && (
+        <div className="relative mt-2 h-[14px] overflow-hidden">
+          <AnimatePresence mode="popLayout" initial={false}>
+            {lyricLine && (
+              <motion.div
+                key={lyricLine}
+                className="w-full truncate text-center text-caption text-label-2"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1, transition: fade }}
+                exit={{ opacity: 0, transition: fade }}
+              >
+                {lyricLine}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
       <AnimatePresence>{mixerOpen && <MixerList key="mixer" data={mix} />}</AnimatePresence>
     </div>
   );

@@ -10,6 +10,7 @@ mod documents;
 mod drop;
 mod fps;
 mod hit_test;
+mod lyrics;
 mod media;
 mod memory;
 mod mixer;
@@ -66,6 +67,7 @@ pub fn run() {
                 .build(),
         )
         .manage(hit_test::HitState::default())
+        .manage(lyrics::LyricsState::default())
         .manage(media::MediaState::default())
         .manage(mixer::MixerState::default())
         .manage(clipboard::ClipboardState::default())
@@ -86,6 +88,7 @@ pub fn run() {
             hit_test::set_passthrough,
             media::media_get,
             media::media_control,
+            lyrics::lyrics_get,
             memory::memory_low,
             clipboard::clipboard_list,
             clipboard::clipboard_mode,
