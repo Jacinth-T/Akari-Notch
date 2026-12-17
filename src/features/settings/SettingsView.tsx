@@ -14,7 +14,7 @@ import {
   SquaresFour,
   SignOut,
   Stop,
-  Timer,
+  Wrench,
   type Icon,
 } from "@phosphor-icons/react";
 import { content, fade, springs } from "../../design/motion";
@@ -36,29 +36,28 @@ import { focusMode, setFocusMode } from "../../notch/focus";
 
 import { privacy, togglePresentation, usePresenting } from "../privacy/store";
 
-type PageId = "general" | "display" | "tools" | "timer" | "ai" | "accounts";
+type PageId = "general" | "display" | "tools" | "options" | "ai" | "accounts";
 
 const pages: { id: PageId; label: string; icon: Icon }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "display", label: "Display", icon: Monitor },
   { id: "tools", label: "Tools", icon: SquaresFour },
-  { id: "timer", label: "Timer", icon: Timer },
+  { id: "options", label: "Tool options", icon: Wrench },
   { id: "ai", label: "AI", icon: Sparkle },
   { id: "accounts", label: "Connections", icon: Plugs },
 ];
 
 /** Deep links from other tools (`navigate("settings", "<section>")`) → page holding that section. */
 const sectionPage: Record<string, PageId> = {
-  weather: "general",
-  updates: "general",
+  weather: "options",
   display: "display",
   presentation: "display",
-  alarm: "timer",
+  alarm: "options",
   ask: "ai",
   usage: "ai",
   discord: "accounts",
   trading: "accounts",
-  vault: "tools",
+  vault: "options",
 };
 
 /** Last open page survives closing/opening the notch (the component is rebuilt). */
@@ -120,26 +119,22 @@ export function SettingsView() {
             animate={{ opacity: 1, filter: "blur(0px)", transition: content.enter }}
             exit={{ opacity: 0, filter: "blur(4px)", transition: content.exit }}
           >
-            {page === "general" && (
-              <>
-                <General />
-                <Weather />
-
-              </>
-            )}
+            {page === "general" && <General />}
             {page === "display" && (
               <>
                 <Display />
                 <Presentation />
               </>
             )}
-            {page === "tools" && (
+            {page === "tools" && <Tools />}
+            {page === "options" && (
               <>
-                <Tools />
+                <Media />
+                <Weather />
+                <Alarm />
                 <VaultSettings />
               </>
             )}
-            {page === "timer" && <Alarm />}
             {page === "ai" && (
               <>
                 <Ask />
@@ -173,7 +168,7 @@ function KeysNote() {
 function Ask() {
   const s = settings.use();
   return (
-    <Group title="AI Chat" id="settings-ask">
+    <Group title="AI chat" id="settings-ask">
       <Row label="Provider">
         <Segmented<AskProvider>
           id="ask-provider"
@@ -248,83 +243,107 @@ function General() {
   }, []);
 
   return (
-    <Group>
-      <Row label="Clock">
-        <Segmented
-          id="clock-format"
-          size="sm"
-          value={s.units.clock}
-          onChange={(clock) => updateSettings((p) => ({ units: { ...p.units, clock } }))}
-          options={[
-            { value: "24", label: "24 h" },
-            { value: "12", label: "12 h" },
-          ]}
-        />
-      </Row>
-      <Row label="Show clock while music plays">
-        <Switch
-          label="Show clock while music plays"
-          checked={s.clockWhileMusic}
-          onChange={(clockWhileMusic) => updateSettings({ clockWhileMusic })}
-        />
-      </Row>
+    <>
+      <Group title="Behavior">
+        <Row label="Open on">
+          <Segmented
+            id="open-mode"
+            size="sm"
+            value={s.openMode}
+            onChange={(openMode) => updateSettings({ openMode })}
+            options={[
+              { value: "hover", label: "Hover" },
+              { value: "click", label: "Click" },
+            ]}
+          />
+        </Row>
+        <AnimatePresence initial={false}>
+          {s.openMode === "hover" && (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={fade} className="overflow-hidden">
+              <Row label="Hover delay">
+                <Segmented
+                  id="hover-delay"
+                  size="sm"
+                  value={s.hoverDelay}
+                  onChange={(hoverDelay) => updateSettings({ hoverDelay })}
+                  options={[
+                    { value: "fast", label: "Fast" },
+                    { value: "normal", label: "Normal" },
+                    { value: "patient", label: "Patient" },
+                  ]}
+                />
+              </Row>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <Row label="Start with Windows">
+          {auto !== null && (
+            <Switch
+              label="Start with Windows"
+              checked={auto}
+              onChange={(v) => {
+                setAuto(v);
+                void autostart.set(v);
+              }}
+            />
+          )}
+        </Row>
+        <Row label="Shortcut" hint="Opens and closes the notch from anywhere">
+          <span className="flex items-center gap-1 text-caption text-label-2">
+            <Keyboard size={13} weight="bold" className="text-label-3" />
+            {["Ctrl", "Alt", "Space"].map((k) => (
+              <kbd key={k} className="rounded-[5px] bg-fill-2 px-1.5 py-0.5 font-sans text-caption">{k}</kbd>
+            ))}
+          </span>
+        </Row>
+      </Group>
+      <Group title="Appearance">
+        <Row label="Design" hint="Classic keeps the original look. Techno uses the new fonts.">
+          <Segmented
+            id="clock-design"
+            size="sm"
+            value={s.design}
+            onChange={(design) => updateSettings({ design })}
+            options={[
+              { value: "classic", label: "Classic" },
+              { value: "techno", label: "Techno" },
+            ]}
+          />
+        </Row>
+        <Row label="Clock">
+          <Segmented
+            id="clock-format"
+            size="sm"
+            value={s.units.clock}
+            onChange={(clock) => updateSettings((p) => ({ units: { ...p.units, clock } }))}
+            options={[
+              { value: "24", label: "24 h" },
+              { value: "12", label: "12 h" },
+            ]}
+          />
+        </Row>
+        <Row label="Show clock while music plays">
+          <Switch
+            label="Show clock while music plays"
+            checked={s.clockWhileMusic}
+            onChange={(clockWhileMusic) => updateSettings({ clockWhileMusic })}
+          />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
+function Media() {
+  const s = settings.use();
+  return (
+    <Group title="Media">
       <Row label="Show lyrics (lrclib.net)">
         <Switch
           label="Show lyrics (lrclib.net)"
           checked={s.showLyrics}
           onChange={(showLyrics) => updateSettings({ showLyrics })}
         />
-      </Row>
-      <Row label="Open">
-        <Segmented
-          id="open-mode"
-          size="sm"
-          value={s.openMode}
-          onChange={(openMode) => updateSettings({ openMode })}
-          options={[
-            { value: "hover", label: "Hover" },
-            { value: "click", label: "Click" },
-          ]}
-        />
-      </Row>
-      <AnimatePresence initial={false}>
-        {s.openMode === "hover" && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={fade} className="overflow-hidden">
-            <Row label="Hover delay">
-              <Segmented
-                id="hover-delay"
-                size="sm"
-                value={s.hoverDelay}
-                onChange={(hoverDelay) => updateSettings({ hoverDelay })}
-                options={[
-                  { value: "fast", label: "Fast" },
-                  { value: "normal", label: "Normal" },
-                  { value: "patient", label: "Patient" },
-                ]}
-              />
-            </Row>
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <Row label="Start with Windows">
-        {auto !== null && (
-          <Switch
-            label="Start with Windows"
-            checked={auto}
-            onChange={(v) => {
-              setAuto(v);
-              void autostart.set(v);
-            }}
-          />
-        )}
-      </Row>
-      <Row label="Shortcut" hint="Opens and closes the notch from anywhere">
-        <span className="flex items-center gap-1 text-caption text-label-2">
-          <Keyboard size={13} weight="bold" className="text-label-3" />
-          {["Ctrl", "Alt", "Space"].map((k) => (
-            <kbd key={k} className="rounded-[5px] bg-fill-2 px-1.5 py-0.5 font-sans text-caption">{k}</kbd>
-          ))}
-        </span>
       </Row>
     </Group>
   );
@@ -349,114 +368,110 @@ function Display() {
   };
 
   return (
-    <Group id="settings-display">
-      <Row label="Visibility" hint={visibilityHint[d.visibility] ?? visibilityHint.always}>
-        <Segmented
-          id="display-visibility"
-          size="sm"
-          value={d.visibility}
-          onChange={(visibility) => updateSettings((cur) => ({ display: { ...cur.display, visibility } }))}
-          options={[
-            { value: "always", label: "Always on top" },
-            { value: "hide-fullscreen", label: "Full screen: hide" },
-            { value: "slim-fullscreen", label: "Slim in full screen" },
-          ]}
-        />
-      </Row>
-      {monitors.length > 1 && (
-        <Row label="Monitor">
-          <Select
-            width="w-52"
-            value={d.monitor ?? monitors.find((m) => m.primary)?.name ?? monitors[0].name}
-            onChange={(name) => updateSettings((cur) => ({ display: { ...cur.display, monitor: monitors.find((m) => m.name === name)?.primary ? null : name } }))}
-            options={monitors.map((m, i) => ({ value: m.name, label: label(m, i) }))}
+    <>
+      <Group title="Window" id="settings-display">
+        <Row label="Visibility" hint={visibilityHint[d.visibility] ?? visibilityHint.always}>
+          <Segmented
+            id="display-visibility"
+            size="sm"
+            value={d.visibility}
+            onChange={(visibility) => updateSettings((cur) => ({ display: { ...cur.display, visibility } }))}
+            options={[
+              { value: "always", label: "Always on top" },
+              { value: "hide-fullscreen", label: "Full screen: hide" },
+              { value: "slim-fullscreen", label: "Slim in full screen" },
+            ]}
           />
         </Row>
-      )}
-      {d.offset !== 0 && (
-        <Row label="Position" hint="Drag the notch (closed, or by its header) to move it">
-          <Button onClick={() => updateSettings((cur) => ({ display: { ...cur.display, offset: 0 } }))}>
-            <span className="flex items-center gap-1.5">
-              <ArrowsInLineHorizontal size={13} weight="bold" /> Center
-            </span>
-          </Button>
+        {monitors.length > 1 && (
+          <Row label="Monitor">
+            <Select
+              width="w-52"
+              value={d.monitor ?? monitors.find((m) => m.primary)?.name ?? monitors[0].name}
+              onChange={(name) => updateSettings((cur) => ({ display: { ...cur.display, monitor: monitors.find((m) => m.name === name)?.primary ? null : name } }))}
+              options={monitors.map((m, i) => ({ value: m.name, label: label(m, i) }))}
+            />
+          </Row>
+        )}
+        {d.offset !== 0 && (
+          <Row label="Position" hint="Drag the notch (closed, or by its header) to move it">
+            <Button onClick={() => updateSettings((cur) => ({ display: { ...cur.display, offset: 0 } }))}>
+              <span className="flex items-center gap-1.5">
+                <ArrowsInLineHorizontal size={13} weight="bold" /> Reset to center
+              </span>
+            </Button>
+          </Row>
+        )}
+        <Row
+          label="When closed"
+          hint={
+            d.idleStyle === "line"
+              ? "Just a thin line – music etc. stay hidden, a finished timer still opens it"
+              : "The notch shows music, timers and more"
+          }
+        >
+          <Segmented
+            id="idle-style"
+            size="sm"
+            value={d.idleStyle}
+            onChange={(idleStyle) => updateSettings((cur) => ({ display: { ...cur.display, idleStyle } }))}
+            options={[
+              { value: "notch", label: "Notch" },
+              { value: "line", label: "Line" },
+            ]}
+          />
         </Row>
-      )}
-      <Row
-        label="Closed"
-        hint={
-          d.idleStyle === "line"
-            ? "Just a thin line – music etc. stay hidden, a finished timer still opens it"
-            : "The notch shows music, timers and more"
-        }
-      >
-        <Segmented
-          id="idle-style"
-          size="sm"
-          value={d.idleStyle}
-          onChange={(idleStyle) => updateSettings((cur) => ({ display: { ...cur.display, idleStyle } }))}
-          options={[
-            { value: "notch", label: "Notch" },
-            { value: "line", label: "Line" },
-          ]}
-        />
-      </Row>
-      <Row label="Focus mode" hint="Clicks pass through. Click the notch 3× quickly to toggle – or use the tray menu.">
-        <Switch label="Focus mode" checked={focus} onChange={setFocusMode} />
-      </Row>
-      <Row
-        label="Focus look"
-        hint={d.focusStyle === "line" ? "Just a thin line at the edge, no music etc." : "Half transparent, music etc. stay visible"}
-      >
-        <Segmented
-          id="focus-style"
-          size="sm"
-          value={d.focusStyle}
-          onChange={(focusStyle) => updateSettings((cur) => ({ display: { ...cur.display, focusStyle } }))}
-          options={[
-            { value: "dim", label: "Transparent" },
-            { value: "line", label: "Line" },
-          ]}
-        />
-      </Row>
-      <Row
-        label="Gaming mode"
-        hint="FPS and usage in the closed notch"
-      >
-        <Segmented
-          id="gaming-mode"
-          size="sm"
-          value={s.gaming.mode}
-          onChange={(mode) => updateSettings({ gaming: { mode } })}
-          options={[
-            { value: "off", label: "Off" },
-            { value: "fullscreen", label: "In full screen" },
-            { value: "on", label: "Always" },
-          ]}
-        />
-      </Row>
-      {fpsError === "no-admin" && <FpsUnlockRow />}
-      {fpsError === "relogin" && (
-        <Row label="Unlock FPS" hint="Done – sign out and back in once, then FPS work">
-          <SignOut size={18} weight="bold" className="text-orange" />
+      </Group>
+      <Group title="Focus">
+        <Row label="Focus mode" hint="Clicks pass through. Click the notch 3× quickly to toggle – or use the tray menu.">
+          <Switch label="Focus mode" checked={focus} onChange={setFocusMode} />
         </Row>
-      )}
-      <Row label="Recording dots" hint="Green: microphone/camera in use · Red: screen is being recorded">
-        <Switch label="Recording dots" checked={s.privacyDots} onChange={(privacyDots) => updateSettings({ privacyDots })} />
-      </Row>
-      <Row label="Design" hint="Classic keeps the original look. Techno uses the new fonts.">
-        <Segmented
-          id="clock-design"
-          size="sm"
-          value={s.design}
-          onChange={(design) => updateSettings({ design })}
-          options={[
-            { value: "classic", label: "Classic" },
-            { value: "techno", label: "Techno" },
-          ]}
-        />
-      </Row>
-    </Group>
+        <Row
+          label="Focus look"
+          hint={d.focusStyle === "line" ? "Just a thin line at the edge, no music etc." : "Half transparent, music etc. stay visible"}
+        >
+          <Segmented
+            id="focus-style"
+            size="sm"
+            value={d.focusStyle}
+            onChange={(focusStyle) => updateSettings((cur) => ({ display: { ...cur.display, focusStyle } }))}
+            options={[
+              { value: "dim", label: "Transparent" },
+              { value: "line", label: "Line" },
+            ]}
+          />
+        </Row>
+      </Group>
+      <Group title="Gaming">
+        <Row
+          label="Gaming mode"
+          hint="FPS and usage in the closed notch"
+        >
+          <Segmented
+            id="gaming-mode"
+            size="sm"
+            value={s.gaming.mode}
+            onChange={(mode) => updateSettings({ gaming: { mode } })}
+            options={[
+              { value: "off", label: "Off" },
+              { value: "fullscreen", label: "In full screen" },
+              { value: "on", label: "Always" },
+            ]}
+          />
+        </Row>
+        {fpsError === "no-admin" && <FpsUnlockRow />}
+        {fpsError === "relogin" && (
+          <Row label="Unlock FPS" hint="Done – sign out and back in once, then FPS work">
+            <SignOut size={18} weight="bold" className="text-orange" />
+          </Row>
+        )}
+      </Group>
+      <Group title="Privacy">
+        <Row label="Recording dots" hint="Green: microphone/camera in use · Red: screen is being recorded">
+          <Switch label="Recording dots" checked={s.privacyDots} onChange={(privacyDots) => updateSettings({ privacyDots })} />
+        </Row>
+      </Group>
+    </>
   );
 }
 
@@ -473,9 +488,9 @@ function Presentation() {
       >
         <Switch label="Presentation mode" checked={presenting} onChange={togglePresentation} />
       </Row>
-      <Row label="While recording the screen" hint="Teams, Discord, OBS … – turns off again afterwards">
+      <Row label="Auto-enable on screen recording" hint="Teams, Discord, OBS … – turns off again afterwards">
         <Switch
-          label="While recording the screen"
+          label="Auto-enable on screen recording"
           checked={auto}
           onChange={(on) => updateSettings((cur) => ({ presentation: { ...cur.presentation, auto: on } }))}
         />
@@ -546,7 +561,7 @@ function Alarm() {
   useEffect(() => () => stopAlarm(), []);
 
   return (
-    <Group id="settings-alarm">
+    <Group title="Timer alarm" id="settings-alarm">
       <Row label="Alarm sound">
         <div className="flex items-center gap-1.5">
           <button
@@ -597,7 +612,7 @@ const usageSources: { id: UsageId | "grok"; hint: string; available: boolean }[]
 function UsageProviders() {
   const usage = settings.use().usage;
   return (
-    <Group title="AI Usage" id="settings-usage">
+    <Group title="AI usage" id="settings-usage">
       {usageSources.map((src) => (
         <Row
           key={src.id}
@@ -711,7 +726,7 @@ function Tools() {
   const [dragging, setDragging] = useState<string | null>(null);
 
   return (
-    <Group>
+    <Group title="Tools">
       <Reorder.Group
         as="div"
         axis="y"

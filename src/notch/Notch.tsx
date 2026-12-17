@@ -399,7 +399,7 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
         icon={GearSix}
         active={inSettings}
         badge={badge}
-        onClick={() => (inSettings ? navigate(lastTool.current ?? tabs[0].id) : navigate(settingsTab.id, badge ? "updates" : null))}
+        onClick={() => (inSettings ? navigate(lastTool.current ?? tabs[0].id) : navigate(settingsTab.id))}
       />
     </div>
   );

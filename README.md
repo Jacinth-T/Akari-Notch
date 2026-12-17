@@ -19,7 +19,7 @@ Make it yours: reorder or hide any tool, move the notch, pick the monitor, hide 
 - **Shelf**: Drag-and-drop file parking spot. Drop files onto the notch or press Ctrl + V to store, open, copy, or reveal them later.
 - **Hardware**: Real-time CPU, RAM, GPU, VRAM, and ping monitoring with history recorded even while the notch is closed.
 - **Gaming Mode**: Puts FPS, CPU, GPU, and RAM counters into the closed notch, either constantly or while fullscreen games are active (supports DirectX, OpenGL, and Vulkan via a one-time FPS unlock).
-- **Privacy Dots**: Subtle status indicators that turn green when the microphone or camera is in use, and red during screen recording.
+- **Recording dots**: Subtle status indicators that turn green when the microphone or camera is in use, and red during screen recording.
 
 ### Services
 

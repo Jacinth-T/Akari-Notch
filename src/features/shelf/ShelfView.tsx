@@ -72,7 +72,7 @@ export function ShelfView() {
     <div className="relative flex h-full flex-col px-4 pt-1 pb-2">
       <HeaderActions>
         <span className="tabular mr-1 text-caption text-label-3">
-          {items.length} {items.length === 1 ? "file" : "Files"}
+          {items.length} {items.length === 1 ? "file" : "files"}
         </span>
         <HeaderButton label={copied === "all" ? "Copied" : "Copy all"} onClick={() => void copyAll(items.map((i) => i.path), "all")}>
           {copied === "all" ? <Check size={14} weight="bold" /> : <Copy size={14} weight="bold" />}

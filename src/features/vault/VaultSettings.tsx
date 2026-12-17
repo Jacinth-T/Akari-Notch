@@ -12,7 +12,7 @@ import { errorText } from "./errors";
 type Flow = null | { step: "unlock"; then: () => Promise<void> } | { step: "new" } | { step: "confirm"; first: string };
 
 /**
- * Settings → Tools → Vault. Weakening the protection (PIN off, new PIN) asks for
+ * Settings → Tool options → Vault. Weakening the protection (PIN off, new PIN) asks for
  * the current PIN; Rust enforces that, this only drives the dialog.
  */
 export function VaultSettings() {
