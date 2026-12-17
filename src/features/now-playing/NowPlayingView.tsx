@@ -4,6 +4,8 @@ import { ArrowUpRight, MusicNoteSimple, Pause, Play, SkipBack, SkipForward } fro
 import { artwork as artworkSwap, content, fade, lyricsRoll, springs } from "../../design/motion";
 import { useSmoothArtwork } from "./artwork";
 import { useLyrics } from "./lyrics";
+import { LyricScroll } from "./LyricScroll";
+import { TitleMarquee } from "./TitleMarquee";
 import { livePosition, media, useNowPlaying, type NowPlaying } from "../../platform/media";
 import { settings } from "../../settings/store";
 import { holdOpen } from "../../notch/useNotchState";
@@ -63,8 +65,8 @@ export function NowPlayingView() {
                 animate={{ opacity: 1, filter: "blur(0px)", transition: content.enter }}
                 exit={{ opacity: 0, filter: "blur(4px)", transition: content.exit }}
               >
-                <div className="truncate text-title font-semibold">{np.title}</div>
-                <div className="truncate text-body text-label-2">{np.artist}</div>
+                <TitleMarquee text={np.title} className="text-title font-semibold" />
+                <TitleMarquee text={np.artist} className="text-body text-label-2" />
               </motion.div>
             </AnimatePresence>
           </div>
@@ -98,7 +100,12 @@ export function NowPlayingView() {
                   animate={{ y: 0, opacity: 1, filter: "blur(0px)", transition: lyricsRoll }}
                   exit={{ y: -ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)", transition: lyricsRoll }}
                 >
-                  <span className={`w-full truncate px-0.5 text-center text-body text-label ${lyric.romanized ? "italic" : ""}`}>{lyric.text}</span>
+                  <LyricScroll
+                    text={lyric.text}
+                    duration={lyric.duration}
+                    playing={np.isPlaying}
+                    romanized={lyric.romanized}
+                  />
                 </motion.div>
               )}
             </AnimatePresence>

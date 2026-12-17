@@ -27,6 +27,8 @@ export interface ActiveLyric {
   key: string;
   text: string;
   romanized: boolean;
+  /** Time until the next line in seconds (4 s fallback for the last line). */
+  duration: number;
 }
 
 export interface LyricsResult {
@@ -107,11 +109,22 @@ export function useLyrics(np: NowPlaying | null, enabled: boolean): LyricsResult
     };
   }, [enabled, lines, np?.position, np?.isPlaying, np?.updatedAt]);
 
+const LAST_LINE_DURATION_S = 4;
+
   const hasLyrics = Boolean(enabled && lines && lines.length > 0);
   if (!hasLyrics || activeIndex < 0) return { hasLyrics, active: null };
   const line = lines![activeIndex];
+  const nextLine = lines![activeIndex + 1];
+  const lineDuration = nextLine ? Math.max(0, nextLine.time - line.time) : LAST_LINE_DURATION_S;
   return {
     hasLyrics,
-    active: line?.text ? { key: `${genRef.current}:${activeIndex}`, text: line.text, romanized: Boolean(line.romanized) } : null,
+    active: line?.text
+      ? {
+          key: `${genRef.current}:${activeIndex}`,
+          text: line.text,
+          romanized: Boolean(line.romanized),
+          duration: lineDuration,
+        }
+      : null,
   };
 }
