@@ -180,11 +180,15 @@ pub fn clean_metadata(raw_title: &str, raw_artist: &str) -> (String, String) {
 
 fn strip_trailing_topic(artist: &str) -> String {
     let trimmed = artist.trim();
-    if trimmed.len() >= 8 && trimmed[trimmed.len() - 8..].eq_ignore_ascii_case(" - Topic") {
-        trimmed[..trimmed.len() - 8].trim().to_string()
-    } else {
-        trimmed.to_string()
+    const SUFFIX: &str = " - Topic";
+    if let Some(prefix_len) = trimmed.len().checked_sub(SUFFIX.len()) {
+        if let (Some(prefix), Some(suffix)) = (trimmed.get(..prefix_len), trimmed.get(prefix_len..)) {
+            if suffix.eq_ignore_ascii_case(SUFFIX) {
+                return prefix.trim().to_string();
+            }
+        }
     }
+    trimmed.to_string()
 }
 
 fn is_noise_group(inner: &str) -> bool {
@@ -613,5 +617,37 @@ mod tests {
         assert!(out[0].romanized);
         assert_eq!(out[1].text, "夜に齉");
         assert!(!out[1].romanized);
+    }
+
+    #[test]
+    fn cleanup_handles_non_ascii_artists_and_topic_suffix() {
+        assert_eq!(
+            clean_metadata("Lemon", "米津玄師"),
+            ("Lemon".to_string(), "米津玄師".to_string())
+        );
+        assert_eq!(
+            clean_metadata("ただ君に晴れ", "ヨルシカ"),
+            ("ただ君に晴れ".to_string(), "ヨルシカ".to_string())
+        );
+        assert_eq!(
+            clean_metadata("Pretender", "Official髭男dism"),
+            ("Pretender".to_string(), "Official髭男dism".to_string())
+        );
+        assert_eq!(
+            clean_metadata("夜に駆ける", "YOASOBI - Topic"),
+            ("夜に駆ける".to_string(), "YOASOBI".to_string())
+        );
+        assert_eq!(
+            clean_metadata("Song", "Artist - topic"),
+            ("Song".to_string(), "Artist".to_string())
+        );
+        assert_eq!(
+            clean_metadata("感電", "米津玄師 - Topic"),
+            ("感電".to_string(), "米津玄師".to_string())
+        );
+        assert_eq!(
+            clean_metadata("Short", "Ado"),
+            ("Short".to_string(), "Ado".to_string())
+        );
     }
 }
