@@ -95,9 +95,9 @@ export function NowPlayingView() {
                 <motion.div
                   key={lyric.key}
                   className="flex h-full w-full items-center"
-                  initial={{ y: ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)" }}
-                  animate={{ y: 0, opacity: 1, filter: "blur(0px)", transition: lyricsRoll }}
-                  exit={{ y: -ROLL * LYRICS_ROLL_DIR, opacity: 0, filter: "blur(2px)", transition: lyricsRoll }}
+                  initial={{ y: ROLL * LYRICS_ROLL_DIR, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1, transition: lyricsRoll }}
+                  exit={{ y: -ROLL * LYRICS_ROLL_DIR, opacity: 0, transition: lyricsRoll }}
                 >
                   <LyricScroll
                     text={lyric.text}
@@ -174,6 +174,9 @@ function Artwork({ np }: { np: NowPlaying }) {
   );
 }
 
+/** Cap progress bar frame updates to ~30 fps (~33 ms); 31 ms avoids 60 Hz jitter dropping to 20 fps. */
+const PROGRESS_FRAME_MS = 31;
+
 /**
  * Progress + seeking. Drag or click to jump; while grabbed the bar gets thicker and
  * brighter and the times show the target (like Apple Music).
@@ -198,8 +201,12 @@ function Progress({ np }: { np: NowPlaying }) {
     progress.set(ratio());
     if (!running) return;
     let frame = 0;
-    const step = () => {
-      progress.set(ratio());
+    let last = performance.now();
+    const step = (now: number) => {
+      if (now - last >= PROGRESS_FRAME_MS) {
+        last = now;
+        progress.set(ratio());
+      }
       frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
