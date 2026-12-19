@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useAnimationFrame, useMotionValue, useTransform } from "motion/react";
+import { AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { ArrowUpRight, MusicNoteSimple, Pause, Play, SkipBack, SkipForward } from "@phosphor-icons/react";
 import { artwork as artworkSwap, content, fade, lyricsRoll, springs } from "../../design/motion";
 import { useSmoothArtwork } from "./artwork";
@@ -32,8 +32,8 @@ export function NowPlayingView() {
   const np = useNowPlaying();
   const showLyrics = settings.use().showLyrics;
   const { hasLyrics, active: lyric } = useLyrics(np, showLyrics);
-  const mix = useMixer();
   const [mixerOpen, setMixerOpen] = useState(false);
+  const mix = useMixer(mixerOpen, np?.appId);
   const source = mix.source?.name;
 
   // The mixer grows the notch by its rows (at most MIXER_MAX_ROWS, then it scrolls).
@@ -193,15 +193,27 @@ function Progress({ np }: { np: NowPlaying }) {
     return scrubRef.current ?? (n.duration > 0 ? livePosition(n) / n.duration : 0);
   };
   const progress = useMotionValue(ratio());
-  useAnimationFrame(() => progress.set(ratio()));
+  const running = np.isPlaying && np.duration > 0;
+  useEffect(() => {
+    progress.set(ratio());
+    if (!running) return;
+    let frame = 0;
+    const step = () => {
+      progress.set(ratio());
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [running, np.position, np.duration, np.updatedAt, np.title, progress]);
   // Translate instead of stretch: no distorted round end, no raster artifacts while seeking.
   const transform = useTransform(progress, (p) => `translateX(${((p - 1) * 100).toFixed(3)}%)`);
 
   const [, tick] = useState(0);
   useEffect(() => {
+    if (!running) return;
     const id = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [running]);
 
   // Unknown duration (live stream): keep the row as a placeholder so nothing jumps.
   if (np.duration <= 0) return <div className="mt-3.5 h-[14px]" />;
@@ -215,12 +227,19 @@ function Progress({ np }: { np: NowPlaying }) {
   };
   const move = (clientX: number) => {
     scrubRef.current = at(clientX);
+    progress.set(scrubRef.current);
     setScrub(scrubRef.current);
   };
   const end = (commit: boolean) => {
     if (scrubRef.current === null) return;
-    if (commit) media.seek(scrubRef.current * np.duration);
+    const target = scrubRef.current;
     scrubRef.current = null;
+    if (commit) {
+      progress.set(target);
+      media.seek(target * np.duration);
+    } else {
+      progress.set(ratio());
+    }
     setScrub(null);
     holdOpen(false);
   };
