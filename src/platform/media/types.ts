@@ -12,6 +12,8 @@ export interface NowPlaying {
   duration: number;
   /** Does the source allow seeking? */
   canSeek: boolean;
+  /** Source app identifier from GSMTC (e.g. "Spotify.exe"). */
+  appId?: string;
   updatedAt: number;
 }
 

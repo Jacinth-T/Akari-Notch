@@ -4,12 +4,17 @@
  * so the color reads well on black.
  */
 const FALLBACK = "#ffffff";
+const MAX_CACHE = 32;
 const cache = new Map<string, string>();
 
 export async function accentFrom(src: string | null): Promise<string> {
   if (!src) return FALLBACK;
   const hit = cache.get(src);
-  if (hit) return hit;
+  if (hit !== undefined) {
+    cache.delete(src);
+    cache.set(src, hit);
+    return hit;
+  }
 
   const img = new Image();
   img.src = src;
@@ -40,6 +45,11 @@ export async function accentFrom(src: string | null): Promise<string> {
   const [h, s, l] = rgbToHsl(r / total, g / total, b / total);
   // Almost gray covers → neutral white instead of a muddy color.
   const color = s < 0.12 ? FALLBACK : hsl(h, Math.min(1, s * 1.15 + 0.1), Math.min(0.72, Math.max(0.6, l)));
+  cache.delete(src);
+  if (cache.size >= MAX_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
   cache.set(src, color);
   return color;
 }

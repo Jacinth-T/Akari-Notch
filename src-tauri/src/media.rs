@@ -13,6 +13,9 @@
 //!   pausing with a media key doesn't make it jump to another app.
 //! - Controls go to the shown app, not to whatever Windows considers current.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::io::Cursor;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -105,12 +108,15 @@ const POLL: Duration = Duration::from_millis(400);
 const ARTWORK_SETTLE: Duration = Duration::from_secs(10);
 /// Drift beyond which a position counts as a seek and is sent again.
 const SEEK_THRESHOLD: f64 = 1.5;
+/// Largest CSS artwork display is 56x56 px (NowPlayingView); 2x cap = 128 px.
+const ARTWORK_MAX_PX: u32 = 128;
+const ARTWORK_JPEG_QUALITY: u8 = 85;
 
 pub fn spawn(app: AppHandle) {
     thread::spawn(move || {
         let mut last: Option<NowPlaying> = None;
         let mut last_sent_at = SystemTime::now();
-        let mut artwork = Artwork { key: String::new(), since: Instant::now(), data: None };
+        let mut artwork = Artwork { key: String::new(), since: Instant::now(), fingerprint: None, data: None };
         // Requested once and reused: a new manager per poll is a cross-process
         // round trip every 400 ms. Dropped (and requested again) on an error.
         let mut manager: Option<SessionManager> = None;
@@ -168,11 +174,42 @@ fn pick(manager: &SessionManager, shown: &str) -> Option<Session> {
         .or(current)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fingerprint {
+    len: usize,
+    hash: u64,
+}
+
+fn fingerprint_bytes(bytes: &[u8]) -> Fingerprint {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Fingerprint { len: bytes.len(), hash: hasher.finish() }
+}
+
 /// Cover of the shown track: reloaded on a track change and for a while after it.
 struct Artwork {
     key: String,
     since: Instant,
+    fingerprint: Option<Fingerprint>,
     data: Option<String>,
+}
+
+impl Artwork {
+    /// Updates cached cover data only when the raw bytes fingerprint changes.
+    fn update_from_bytes(&mut self, bytes: &[u8]) -> bool {
+        let fp = fingerprint_bytes(bytes);
+        if self.fingerprint == Some(fp) && self.data.is_some() {
+            return false;
+        }
+        self.data = Some(encode_artwork_data_url(bytes));
+        self.fingerprint = Some(fp);
+        true
+    }
+
+    fn clear(&mut self) {
+        self.fingerprint = None;
+        self.data = None;
+    }
 }
 
 fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPlaying> {
@@ -185,11 +222,12 @@ fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPl
     if artwork.key != key {
         artwork.key = key;
         artwork.since = Instant::now();
-        artwork.data = props.Thumbnail().ok().and_then(|t| load_thumbnail(&t).ok());
+        artwork.clear();
+        refresh_thumbnail(&props, artwork);
     } else if artwork.data.is_none() || artwork.since.elapsed() < ARTWORK_SETTLE {
         // Some apps deliver the cover shortly after the title, and until then
         // Windows may still hand out the previous track's cover (Spotifast).
-        artwork.data = props.Thumbnail().ok().and_then(|t| load_thumbnail(&t).ok());
+        refresh_thumbnail(&props, artwork);
     }
 
     let playback = session.GetPlaybackInfo()?;
@@ -214,17 +252,63 @@ fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPl
     Ok(NowPlaying { title, artist, artwork: artwork.data.clone(), is_playing, position, duration, can_seek, app_id })
 }
 
-fn load_thumbnail(reference: &windows::Storage::Streams::IRandomAccessStreamReference) -> windows::core::Result<String> {
+fn refresh_thumbnail(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+    artwork: &mut Artwork,
+) {
+    match props.Thumbnail().ok().and_then(|t| read_thumbnail_bytes(&t).ok()) {
+        Some(bytes) => {
+            artwork.update_from_bytes(&bytes);
+        }
+        None => artwork.clear(),
+    }
+}
+
+fn read_thumbnail_bytes(reference: &windows::Storage::Streams::IRandomAccessStreamReference) -> windows::core::Result<Vec<u8>> {
     let stream = reference.OpenReadAsync()?.join()?;
-    let size = stream.Size()? as u32;
-    if size == 0 {
+    let size = stream.Size()?;
+    let size_u32 = u32::try_from(size).map_err(|_| windows::core::Error::empty())?;
+    if size_u32 == 0 {
         return Err(windows::core::Error::empty());
     }
     let reader = DataReader::CreateDataReader(&stream)?;
-    reader.LoadAsync(size)?.join()?;
-    let mut bytes = vec![0u8; size as usize];
+    reader.LoadAsync(size_u32)?.join()?;
+    let mut bytes = vec![0u8; size_u32 as usize];
     reader.ReadBytes(&mut bytes)?;
-    Ok(format!("data:{};base64,{}", image_mime(&bytes), base64::engine::general_purpose::STANDARD.encode(bytes)))
+    Ok(bytes)
+}
+
+fn encode_artwork_data_url(bytes: &[u8]) -> String {
+    if let Some((mime, encoded)) = resize_and_encode_artwork(bytes) {
+        return format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&encoded));
+    }
+    format!("data:{};base64,{}", image_mime(bytes), base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+fn resize_and_encode_artwork(bytes: &[u8]) -> Option<(&'static str, Vec<u8>)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let resized = if w.max(h) > ARTWORK_MAX_PX {
+        img.resize(ARTWORK_MAX_PX, ARTWORK_MAX_PX, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let mut out = Vec::new();
+    if has_meaningful_alpha(&resized) {
+        resized.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+        Some(("image/png", out))
+    } else {
+        let rgb = image::DynamicImage::ImageRgb8(resized.to_rgb8());
+        rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, ARTWORK_JPEG_QUALITY)).ok()?;
+        Some(("image/jpeg", out))
+    }
+}
+
+fn has_meaningful_alpha(img: &image::DynamicImage) -> bool {
+    img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] < 255)
 }
 
 /// MIME type from the image bytes. The stream's ContentType can't be trusted: for a file
@@ -269,4 +353,93 @@ fn now_filetime() -> i64 {
     const EPOCH_DIFF_SECS: i64 = 11_644_473_600;
     let since_unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     (since_unix.as_secs() as i64 + EPOCH_DIFF_SECS) * 10_000_000 + since_unix.subsec_nanos() as i64 / 100
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_data_url(url: &str) -> (&str, Vec<u8>) {
+        let (header, b64) = url.split_once(',').expect("valid data URL");
+        let mime = header.strip_prefix("data:").and_then(|s| s.strip_suffix(";base64")).expect("valid header");
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).expect("valid base64");
+        (mime, bytes)
+    }
+
+    #[test]
+    fn artwork_resize_cap_alpha_fallback_and_fingerprint() {
+        // 1. Large 1200x1200 opaque PNG -> downscaled to 128x128 JPEG.
+        let large_png_img = image::RgbaImage::from_fn(1200, 1200, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
+        });
+        let mut large_png = Vec::new();
+        image::DynamicImage::ImageRgba8(large_png_img)
+            .write_to(&mut Cursor::new(&mut large_png), image::ImageFormat::Png)
+            .unwrap();
+        let url_png = encode_artwork_data_url(&large_png);
+        let (mime_png, bytes_png) = decode_data_url(&url_png);
+        assert_eq!(mime_png, "image/jpeg");
+        let dec_png = image::load_from_memory(&bytes_png).unwrap();
+        assert_eq!(dec_png.width().max(dec_png.height()), ARTWORK_MAX_PX);
+        assert_eq!((dec_png.width(), dec_png.height()), (128, 128));
+
+        // 2. Large 1200x800 JPEG -> downscaled keeping aspect ratio (128x85) JPEG.
+        let large_jpg_img = image::RgbImage::from_fn(1200, 800, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 64])
+        });
+        let mut large_jpg = Vec::new();
+        image::DynamicImage::ImageRgb8(large_jpg_img)
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut large_jpg, 90))
+            .unwrap();
+        let url_jpg = encode_artwork_data_url(&large_jpg);
+        let (mime_jpg, bytes_jpg) = decode_data_url(&url_jpg);
+        assert_eq!(mime_jpg, "image/jpeg");
+        let dec_jpg = image::load_from_memory(&bytes_jpg).unwrap();
+        assert!(dec_jpg.width().max(dec_jpg.height()) <= ARTWORK_MAX_PX);
+        assert_eq!((dec_jpg.width(), dec_jpg.height()), (128, 85));
+
+        // 3. Large PNG with meaningful alpha -> downscaled PNG.
+        let alpha_img = image::RgbaImage::from_fn(1200, 1200, |x, y| {
+            let a = if x < 100 && y < 100 { 0 } else { 255 };
+            image::Rgba([200, 100, 50, a])
+        });
+        let mut alpha_png = Vec::new();
+        image::DynamicImage::ImageRgba8(alpha_img)
+            .write_to(&mut Cursor::new(&mut alpha_png), image::ImageFormat::Png)
+            .unwrap();
+        let url_alpha = encode_artwork_data_url(&alpha_png);
+        let (mime_alpha, bytes_alpha) = decode_data_url(&url_alpha);
+        assert_eq!(mime_alpha, "image/png");
+        let dec_alpha = image::load_from_memory(&bytes_alpha).unwrap();
+        assert_eq!((dec_alpha.width(), dec_alpha.height()), (128, 128));
+
+        // 4. Already-small 64x48 image -> never upscaled.
+        let small_img = image::RgbImage::from_pixel(64, 48, image::Rgb([10, 20, 30]));
+        let mut small_jpg = Vec::new();
+        image::DynamicImage::ImageRgb8(small_img)
+            .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut small_jpg, 90))
+            .unwrap();
+        let url_small = encode_artwork_data_url(&small_jpg);
+        let (mime_small, bytes_small) = decode_data_url(&url_small);
+        assert_eq!(mime_small, "image/jpeg");
+        let dec_small = image::load_from_memory(&bytes_small).unwrap();
+        assert_eq!((dec_small.width(), dec_small.height()), (64, 48));
+
+        // 5. Corrupt bytes -> fallback to original bytes and guessed MIME.
+        let corrupt = b"\x89PNG\r\n\x1a\nnot_a_real_png";
+        let url_corrupt = encode_artwork_data_url(corrupt);
+        let (mime_corrupt, bytes_corrupt) = decode_data_url(&url_corrupt);
+        assert_eq!(mime_corrupt, "image/png");
+        assert_eq!(bytes_corrupt, corrupt);
+
+        // 6. Fingerprint skips a second encode of identical bytes, re-encodes on change.
+        let mut state = Artwork { key: "k".into(), since: Instant::now(), fingerprint: None, data: None };
+        assert!(state.update_from_bytes(&large_jpg));
+        let first = state.data.clone();
+        assert!(first.is_some());
+        assert!(!state.update_from_bytes(&large_jpg));
+        assert_eq!(state.data, first);
+        assert!(state.update_from_bytes(&small_jpg));
+        assert_ne!(state.data, first);
+    }
 }

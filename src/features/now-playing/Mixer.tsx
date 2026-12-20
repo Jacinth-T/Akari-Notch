@@ -31,25 +31,47 @@ export interface MixerData {
   hold: (on: boolean) => void;
 }
 
-export function useMixer(): MixerData {
+export function useMixer(open: boolean, appId?: string): MixerData {
   const [apps, setApps] = useState<AppVolume[]>([]);
   const [system, setSystem] = useState<VolumeState | null>(null);
   const held = useRef(0);
+  const fetchedFor = useRef<{ done: boolean; appId?: string }>({ done: false });
 
   useEffect(() => {
     let alive = true;
-    const load = () => {
+    const loadApps = () => {
       if (held.current > 0) return;
-      void mixer.list().then((list) => alive && held.current === 0 && setApps(list)).catch(() => {});
+      void mixer
+        .list()
+        .then((list) => {
+          if (!alive || held.current !== 0) return;
+          fetchedFor.current = { done: true, appId };
+          setApps(list);
+        })
+        .catch(() => {});
+    };
+    const loadAll = () => {
+      if (held.current > 0) return;
+      loadApps();
       void systemControls.volume().then((v) => alive && held.current === 0 && setSystem(v)).catch(() => {});
     };
-    load();
-    const id = setInterval(load, POLL_MS);
+
+    if (!open) {
+      if (!fetchedFor.current.done || fetchedFor.current.appId !== appId) {
+        loadApps();
+      }
+      return () => {
+        alive = false;
+      };
+    }
+
+    loadAll();
+    const id = setInterval(loadAll, POLL_MS);
     return () => {
       alive = false;
       clearInterval(id);
     };
-  }, []);
+  }, [open, appId]);
 
   const unmute = (patch: { level?: number; muted?: boolean }) =>
     patch.level !== undefined && patch.level > 0 && patch.muted === undefined ? { ...patch, muted: false } : patch;
