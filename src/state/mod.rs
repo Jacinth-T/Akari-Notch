@@ -120,7 +120,7 @@ impl AskEffort {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AskProviderConfig {
     pub model: String,
     pub effort: AskEffort,
@@ -133,6 +133,7 @@ impl Default for AskEffort {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AskSettings {
     pub provider: AskProvider,
     pub configs: HashMap<String, AskProviderConfig>,
@@ -169,6 +170,7 @@ impl AskSettings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UsageSettings {
     pub claude: bool,
     pub codex: bool,
@@ -210,7 +212,7 @@ pub enum FocusStyle { Dim, Line }
 pub enum IdleStyle { Notch, Line }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DisplaySettings {
     pub visibility: VisibilityMode,
     pub monitor: Option<String>,
@@ -236,6 +238,7 @@ impl Default for DisplaySettings {
 pub enum GamingMode { Off, Fullscreen, On }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GamingSettings {
     pub mode: GamingMode,
 }
@@ -249,7 +252,7 @@ impl Default for GamingSettings {
 pub enum DesignMode { Classic, Techno }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DiscordSettings {
     pub client_id: String,
 }
@@ -259,6 +262,7 @@ impl Default for DiscordSettings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AlarmSettings {
     pub sound: AlarmSound,
     pub volume: f32,
@@ -282,6 +286,7 @@ pub enum ClockFormat {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UnitSettings {
     pub temp: TempUnit,
     pub clock: ClockFormat,
@@ -292,6 +297,7 @@ impl Default for UnitSettings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PresentationSettings {
     pub manual: bool,
     pub auto: bool,
@@ -302,6 +308,7 @@ impl Default for PresentationSettings {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TradingSettings {
     pub env: TradingEnv,
 }
@@ -488,6 +495,7 @@ pub struct LaunchpadEntry {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VaultGeneratorPrefs {
     pub length: usize,
     pub digits: bool,
@@ -524,10 +532,19 @@ impl PersistedState {
 
     pub fn load(dir: &PathBuf) -> Self {
         let p = Self::file_path(dir);
-        let mut s = std::fs::read_to_string(&p)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<PersistedState>(&raw).ok())
-            .unwrap_or_default();
+        let mut s = match std::fs::read_to_string(&p) {
+            Ok(raw) => match serde_json::from_str::<PersistedState>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let backup = dir.join("ui-state.corrupt.json");
+                    if !raw.trim().is_empty() && !backup.exists() {
+                        let _ = std::fs::write(&backup, raw);
+                    }
+                    PersistedState::default()
+                }
+            },
+            Err(_) => PersistedState::default(),
+        };
         s.settings.migrate();
         if !matches!(s.trading_range.as_str(), "1d" | "7d" | "30d" | "all") {
             s.trading_range = "1d".into();
@@ -551,6 +568,33 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod batch4_serde_default_tests {
+    use super::*;
+
+    #[test]
+    fn nested_structs_default_from_minimal_json() {
+        let raw = r#"{
+            "settings": {
+                "ask": {},
+                "display": {},
+                "gaming": {},
+                "discord": {},
+                "alarm": {},
+                "units": {},
+                "presentation": {},
+                "trading": {},
+                "usage": {}
+            },
+            "vault_generator": {}
+        }"#;
+        let parsed: PersistedState = serde_json::from_str(raw).expect("minimal nested JSON must parse");
+        assert_eq!(parsed.vault_generator.length, 20);
+        assert!(parsed.settings.usage.claude);
+        assert!(parsed.settings.presentation.auto);
+    }
 }
 
 pub fn new_uuid() -> String {

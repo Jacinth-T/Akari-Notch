@@ -104,7 +104,7 @@ fn docx_to_markdown(input: &Path) -> Result<String, String> {
     let (mut para, mut heading, mut list, mut in_text) = (String::new(), 0usize, false, false);
     loop {
         match reader.read_event() {
-            Ok(X::Start(e)) | Ok(X::Empty(e)) => match AsRef::<str>::as_ref(&e.local_name()) {
+            Ok(X::Start(e)) => match AsRef::<str>::as_ref(&e.local_name()) {
                 "p" => (para, heading, list) = (String::new(), 0, false),
                 "t" => in_text = true,
                 "tab" => para.push('\t'),
@@ -114,6 +114,23 @@ fn docx_to_markdown(input: &Path) -> Result<String, String> {
                     if let Some(v) = e.attributes().flatten().find(|a| AsRef::<str>::as_ref(&a.key.local_name()) == "val") {
                         let v = v.value.to_lowercase();
                         // "Heading1", "berschrift1" (German Word), "Title".
+                        if v.starts_with("heading") || v.contains("berschrift") {
+                            heading = v.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(1).clamp(1, 6);
+                        } else if v == "title" {
+                            heading = 1;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(X::Empty(e)) => match AsRef::<str>::as_ref(&e.local_name()) {
+                "p" => (para, heading, list) = (String::new(), 0, false),
+                "tab" => para.push('\t'),
+                "br" => para.push('\n'),
+                "numPr" => list = true,
+                "pStyle" => {
+                    if let Some(v) = e.attributes().flatten().find(|a| AsRef::<str>::as_ref(&a.key.local_name()) == "val") {
+                        let v = v.value.to_lowercase();
                         if v.starts_with("heading") || v.contains("berschrift") {
                             heading = v.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(1).clamp(1, 6);
                         } else if v == "title" {
@@ -164,7 +181,8 @@ fn docx_to_markdown(input: &Path) -> Result<String, String> {
 
 /// Rough HTML → Markdown (headings, paragraphs, lists, line breaks).
 fn html_to_markdown(html: &str) -> String {
-    let body = html.find("<body").and_then(|i| html[i..].find('>').map(|j| &html[i + j + 1..])).unwrap_or(html);
+    let lower = html.to_ascii_lowercase();
+    let body = lower.find("<body").and_then(|i| html.get(i..).and_then(|s| s.find('>').map(|j| &s[j + 1..]))).unwrap_or(html);
     let mut out = String::new();
     let mut rest = body;
     let mut skip = false;
@@ -174,11 +192,12 @@ fn html_to_markdown(html: &str) -> String {
         }
         let Some(gt) = rest[lt..].find('>') else { break };
         let tag = rest[lt + 1..lt + gt].trim().to_lowercase();
+        let self_closing = tag.ends_with('/');
         rest = &rest[lt + gt + 1..];
         let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
         let closing = tag.starts_with('/');
         match name.as_str() {
-            "script" | "style" | "head" => skip = !closing,
+            "script" | "style" | "head" if !self_closing => skip = !closing,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if !closing => {
                 out.push_str("\n\n");
                 out.push_str(&"#".repeat(name[1..].parse().unwrap_or(1)));
@@ -372,7 +391,20 @@ fn as_number(value: &str) -> Option<f64> {
     if v.is_empty() || (v.len() > 1 && v.starts_with('0') && !v.starts_with("0,") && !v.starts_with("0.")) {
         return None;
     }
-    v.replace(',', ".").parse().ok()
+    let normalized = if let Some((int_p, frac_p)) = v.split_once(',') {
+        // Reject multiple commas or thousands groupings like "1,234" or "1,234.5"
+        if frac_p.contains(',') || frac_p.contains('.') || int_p.contains('.') {
+            return None;
+        }
+        if frac_p.len() == 3 && int_p.len() <= 3 && !int_p.is_empty() && int_p != "0" && int_p != "-0" {
+            return None;
+        }
+        format!("{int_p}.{frac_p}")
+    } else {
+        v.to_string()
+    };
+    let n: f64 = normalized.parse().ok()?;
+    n.is_finite().then_some(n)
 }
 
 fn write_json(output: &Path, rows: &[Vec<String>]) -> Result<(), String> {
@@ -486,11 +518,26 @@ fn write_docx(output: &Path, source: &Source) -> Result<(), String> {
 
 /// Prints HTML to PDF with headless Edge (ships with Windows) or Chrome.
 fn print_pdf(html: &str, output: &Path) -> Result<(), String> {
+    static PDF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let browser = pdf_browser().ok_or("PDF needs Microsoft Edge or Chrome")?;
-    let dir = std::env::temp_dir().join(format!("notch-pdf-{}", std::process::id()));
+    let seq = PDF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("notch-pdf-{}-{stamp}-{seq}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let page = dir.join("page.html");
     std::fs::write(&page, html).map_err(|e| e.to_string())?;
+    let file_url = format!(
+        "file:///{}",
+        page.display()
+            .to_string()
+            .replace('\\', "/")
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    );
 
     let mut cmd = Command::new(browser);
     cmd.arg("--headless")
@@ -500,7 +547,7 @@ fn print_pdf(html: &str, output: &Path) -> Result<(), String> {
         // Separate profile, otherwise an already open Edge takes over and nothing is written.
         .arg(format!("--user-data-dir={}", dir.join("profile").display()))
         .arg(format!("--print-to-pdf={}", output.display()))
-        .arg(format!("file:///{}", page.display().to_string().replace('\\', "/")));
+        .arg(file_url);
     crate::backend::convert::hide_console(&mut cmd);
     let status = cmd.output().map_err(|e| format!("PDF printing failed to start: {e}"))?;
     let _ = std::fs::remove_dir_all(&dir);
@@ -517,4 +564,24 @@ fn pdf_browser() -> Option<PathBuf> {
     bases
         .flat_map(|b| [b.join("Microsoft\\Edge\\Application\\msedge.exe"), b.join("Google\\Chrome\\Application\\chrome.exe")])
         .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod batch4_doc_tests {
+    use super::{as_number, html_to_markdown};
+
+    #[test]
+    fn as_number_rejects_thousands_and_non_finite() {
+        assert_eq!(as_number("1,5"), Some(1.5));
+        assert_eq!(as_number("1,234"), None);
+        assert_eq!(as_number("NaN"), None);
+        assert_eq!(as_number("inf"), None);
+        assert_eq!(as_number("007"), None);
+    }
+
+    #[test]
+    fn html_handles_uppercase_body_and_self_closing_style() {
+        let md = html_to_markdown("<HTML><BODY><style/>Hello</BODY></HTML>");
+        assert!(md.contains("Hello"), "got: {md:?}");
+    }
 }

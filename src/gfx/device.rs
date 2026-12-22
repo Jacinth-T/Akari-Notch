@@ -208,26 +208,41 @@ impl GfxDevice {
             return Ok(());
         }
         let scale = scale.max(0.5);
-        if (self.scale - scale).abs() < 0.001 {
+        if (self.scale - scale).abs() < 0.001 && self.target_bmp.is_some() {
             return Ok(());
         }
-        self.scale = scale;
         let (pw, ph) =
             crate::backend::display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, scale as f64);
         let pixel_w = pw.max(1) as u32;
         let pixel_h = ph.max(1) as u32;
         unsafe {
             self.dc.SetTarget(None);
-            self.target_bmp = None;
+            let old_bmp = self.target_bmp.take();
             if let Some(sc) = &self.swap_chain {
-                sc.ResizeBuffers(2, pixel_w, pixel_h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())?;
-                self.target_bmp = Some(Self::make_target_bitmap(&self.dc, sc, scale)?);
+                if let Err(e) = sc.ResizeBuffers(2, pixel_w, pixel_h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default()) {
+                    self.target_bmp = old_bmp;
+                    return Err(e);
+                }
+                match Self::make_target_bitmap(&self.dc, sc, scale) {
+                    Ok(bmp) => self.target_bmp = Some(bmp),
+                    Err(e) => {
+                        let _ = sc.ResizeBuffers(2, self.pixel_w, self.pixel_h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default());
+                        self.target_bmp = Self::make_target_bitmap(&self.dc, sc, self.scale).ok();
+                        return Err(e);
+                    }
+                }
             }
             self.dc.SetDpi(96.0 * scale, 96.0 * scale);
         }
+        self.scale = scale;
         self.pixel_w = pixel_w;
         self.pixel_h = pixel_h;
         Ok(())
+    }
+
+    pub fn is_device_lost_error(err: &windows::core::Error) -> bool {
+        let code = err.code().0 as u32;
+        matches!(code, 0x887A0005 | 0x887A0007 | 0x8899000C)
     }
 
     pub fn render<F>(&mut self, draw: F) -> windows::core::Result<()>
@@ -266,10 +281,13 @@ impl GfxDevice {
             self.dc.EndDraw(None, None)?;
             self.dc.SetTarget(None);
             if let Some(sc) = &self.swap_chain {
-                let _ = sc.Present(1, Default::default());
+                let hr = sc.Present(1, Default::default());
+                if hr.is_err() {
+                    return Err(windows::core::Error::from_hresult(hr));
+                }
             }
             if let Some(dcomp) = &self.dcomp_device {
-                let _ = dcomp.Commit();
+                dcomp.Commit()?;
             }
         }
         Ok(())

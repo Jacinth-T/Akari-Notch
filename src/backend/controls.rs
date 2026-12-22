@@ -97,11 +97,18 @@ fn sessions() -> Option<FocusSessionManager> {
 }
 
 fn read_focus() -> Focus {
+    let com_ok = unsafe {
+        windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).is_ok()
+    };
     let dnd = dnd_profile().is_some_and(|p| p != 0);
-    match sessions() {
+    let out = match sessions() {
         Some(m) => Focus { active: m.IsFocusActive().unwrap_or(false) || dnd, kind: "focus" },
         None => Focus { active: dnd, kind: "dnd" },
+    };
+    if com_ok {
+        unsafe { windows::Win32::System::Com::CoUninitialize(); }
     }
+    out
 }
 
 pub async fn focus_get() -> Focus {
@@ -110,21 +117,31 @@ pub async fn focus_get() -> Focus {
 
 pub async fn focus_set(active: bool) -> Result<Focus, String> {
     tokio::task::spawn_blocking(move || {
+        let com_ok = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED).is_ok()
+        };
         let manager = sessions();
-        if active {
-            // Prefer a focus session; if that fails, at least Do Not Disturb.
-            if manager.as_ref().and_then(|m| m.TryStartFocusSession().ok()).is_none() {
-                set_dnd(true)?;
+        let res = (|| -> Result<Focus, String> {
+            if active {
+                // Prefer a focus session; if that fails, at least Do Not Disturb.
+                if manager.as_ref().and_then(|m| m.TryStartFocusSession().ok()).is_none() {
+                    set_dnd(true)?;
+                }
+            } else {
+                if let Some(m) = &manager {
+                    let _ = m.DeactivateFocus();
+                }
+                if dnd_profile().is_some_and(|p| p != 0) {
+                    set_dnd(false)?;
+                }
             }
-        } else {
-            if let Some(m) = &manager {
-                let _ = m.DeactivateFocus();
-            }
-            if dnd_profile().is_some_and(|p| p != 0) {
-                set_dnd(false)?;
-            }
+            Ok(read_focus())
+        })();
+        drop(manager);
+        if com_ok {
+            unsafe { windows::Win32::System::Com::CoUninitialize(); }
         }
-        Ok(read_focus())
+        res
     })
     .await
     .map_err(|e| e.to_string())?

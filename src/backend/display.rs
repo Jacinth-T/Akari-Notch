@@ -1,7 +1,7 @@
 //! Display: which monitor the notch sits on and whether it hides during fullscreen.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -81,12 +81,22 @@ pub fn compute_placement(
 #[derive(Default)]
 pub struct DisplayState {
     config: Mutex<Config>,
-    dialog_open: AtomicBool,
+    dialog_open: std::sync::atomic::AtomicUsize,
 }
 
 impl DisplayState {
     pub fn set_dialog_open(&self, open: bool) {
-        self.dialog_open.store(open, Ordering::Relaxed);
+        if open {
+            self.dialog_open.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let _ = self.dialog_open.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(1))
+            });
+        }
+    }
+
+    pub fn is_dialog_open(&self) -> bool {
+        self.dialog_open.load(Ordering::Relaxed) > 0
     }
 }
 
@@ -295,7 +305,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
             loop {
                 thread::sleep(POLL);
                 let Some(own) = ctx.hwnd() else { continue };
-                if ctx.display.dialog_open.load(Ordering::Relaxed) {
+                if ctx.display.is_dialog_open() {
                     continue;
                 }
                 let (hide_fullscreen, gaming) = {

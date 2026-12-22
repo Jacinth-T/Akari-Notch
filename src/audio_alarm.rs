@@ -166,25 +166,38 @@ pub fn play_alarm(sound: AlarmSound, volume: f32, duration_secs: i32) {
             let total_dur = (repeats.saturating_sub(1) as f32) * pat.length + max_decay + 0.1;
 
             let host = cpal::default_host();
+            let clear_if_current = || {
+                if !flag_thread.load(Ordering::Acquire) {
+                    RINGING.store(false, Ordering::Release);
+                }
+            };
             let Some(device) = host.default_output_device() else {
-                RINGING.store(false, Ordering::Release);
+                clear_if_current();
                 return;
             };
             let Ok(config) = device.default_output_config() else {
-                RINGING.store(false, Ordering::Release);
+                clear_if_current();
                 return;
             };
-            let sr = config.sample_rate() as f32;
-            let channels = config.channels() as usize;
+            let sr = config.sample_rate() as f64;
+            if !sr.is_finite() || sr <= 0.0 {
+                clear_if_current();
+                return;
+            }
+            let channels = (config.channels() as usize).max(1);
             let mut sample_idx: u64 = 0;
             let mut fade_gain = 1.0_f32;
-            let fade_step = 1.0 / (sr * 0.12).max(1.0);
+            let fade_step = 1.0 / ((sr as f32) * 0.12).max(1.0);
             let done = Arc::new(AtomicBool::new(false));
+            let failed = Arc::new(AtomicBool::new(false));
+            let cb_ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let done_cb = Arc::clone(&done);
             let flag_cb = Arc::clone(&flag_thread);
+            let failed_cb = Arc::clone(&failed);
+            let cb_ticks_cb = Arc::clone(&cb_ticks);
 
             let mut next_sample = move || -> f32 {
-                let t = sample_idx as f32 / sr;
+                let t = (sample_idx as f64 / sr) as f32;
                 sample_idx = sample_idx.wrapping_add(1);
                 if t >= total_dur {
                     done_cb.store(true, Ordering::Release);
@@ -225,66 +238,88 @@ pub fn play_alarm(sound: AlarmSound, volume: f32, duration_secs: i32) {
             };
 
             let stream_res = match config.sample_format() {
-                cpal::SampleFormat::F32 => device.build_output_stream(
-                    config.into(),
-                    move |data: &mut [f32], _| {
-                        for frame in data.chunks_mut(channels) {
-                            let s = next_sample();
-                            for ch in frame.iter_mut() {
-                                *ch = s;
+                cpal::SampleFormat::F32 => {
+                    let f = Arc::clone(&failed_cb);
+                    let ticks = Arc::clone(&cb_ticks_cb);
+                    device.build_output_stream(
+                        config.into(),
+                        move |data: &mut [f32], _| {
+                            ticks.fetch_add(1, Ordering::Relaxed);
+                            for frame in data.chunks_mut(channels) {
+                                let s = next_sample();
+                                for ch in frame.iter_mut() {
+                                    *ch = s;
+                                }
                             }
-                        }
-                    },
-                    |_| {},
-                    None,
-                ),
-                cpal::SampleFormat::I16 => device.build_output_stream(
-                    config.into(),
-                    move |data: &mut [i16], _| {
-                        for frame in data.chunks_mut(channels) {
-                            let s = (next_sample() * i16::MAX as f32) as i16;
-                            for ch in frame.iter_mut() {
-                                *ch = s;
+                        },
+                        move |_| f.store(true, Ordering::Release),
+                        None,
+                    )
+                }
+                cpal::SampleFormat::I16 => {
+                    let f = Arc::clone(&failed_cb);
+                    let ticks = Arc::clone(&cb_ticks_cb);
+                    device.build_output_stream(
+                        config.into(),
+                        move |data: &mut [i16], _| {
+                            ticks.fetch_add(1, Ordering::Relaxed);
+                            for frame in data.chunks_mut(channels) {
+                                let s = (next_sample() * i16::MAX as f32) as i16;
+                                for ch in frame.iter_mut() {
+                                    *ch = s;
+                                }
                             }
-                        }
-                    },
-                    |_| {},
-                    None,
-                ),
-                cpal::SampleFormat::U16 => device.build_output_stream(
-                    config.into(),
-                    move |data: &mut [u16], _| {
-                        for frame in data.chunks_mut(channels) {
-                            let s = ((next_sample() * 0.5 + 0.5) * u16::MAX as f32) as u16;
-                            for ch in frame.iter_mut() {
-                                *ch = s;
+                        },
+                        move |_| f.store(true, Ordering::Release),
+                        None,
+                    )
+                }
+                cpal::SampleFormat::U16 => {
+                    let f = Arc::clone(&failed_cb);
+                    let ticks = Arc::clone(&cb_ticks_cb);
+                    device.build_output_stream(
+                        config.into(),
+                        move |data: &mut [u16], _| {
+                            ticks.fetch_add(1, Ordering::Relaxed);
+                            for frame in data.chunks_mut(channels) {
+                                let s = ((next_sample() * 0.5 + 0.5) * u16::MAX as f32) as u16;
+                                for ch in frame.iter_mut() {
+                                    *ch = s;
+                                }
                             }
-                        }
-                    },
-                    |_| {},
-                    None,
-                ),
+                        },
+                        move |_| f.store(true, Ordering::Release),
+                        None,
+                    )
+                }
                 _ => {
-                    RINGING.store(false, Ordering::Release);
+                    clear_if_current();
                     return;
                 }
             };
 
             let Ok(stream) = stream_res else {
-                RINGING.store(false, Ordering::Release);
+                clear_if_current();
                 return;
             };
             if stream.play().is_err() {
-                RINGING.store(false, Ordering::Release);
+                clear_if_current();
                 return;
             }
-            while !done.load(Ordering::Acquire) {
+            let mut last_ticks = cb_ticks.load(Ordering::Relaxed);
+            let mut last_progress = std::time::Instant::now();
+            while !done.load(Ordering::Acquire) && !failed.load(Ordering::Acquire) {
                 std::thread::sleep(std::time::Duration::from_millis(40));
+                let t = cb_ticks.load(Ordering::Relaxed);
+                if t != last_ticks {
+                    last_ticks = t;
+                    last_progress = std::time::Instant::now();
+                } else if flag_thread.load(Ordering::Acquire) || last_progress.elapsed() > std::time::Duration::from_secs(3) {
+                    break;
+                }
             }
             drop(stream);
-            if !flag_thread.load(Ordering::Acquire) {
-                RINGING.store(false, Ordering::Release);
-            }
+            clear_if_current();
         })
         .ok();
 }

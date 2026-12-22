@@ -7,10 +7,10 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, LoadImageW,
-    SetForegroundWindow, TrackPopupMenu, HICON, IMAGE_ICON, LR_DEFAULTSIZE, MF_CHECKED,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, LoadIconW, LoadImageW,
+    PostMessageW, SetForegroundWindow, TrackPopupMenu, HICON, IMAGE_ICON, LR_DEFAULTSIZE, MF_CHECKED,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY,
-    TPM_RETURNCMD, WM_LBUTTONUP, WM_RBUTTONUP,
+    TPM_RETURNCMD, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
 };
 
 use crate::app_ctx::{AppContext, AppEvent, WM_APP_TRAY};
@@ -27,7 +27,7 @@ const TRAY_UID: u32 = 1;
 pub struct Tray {
     hwnd: HWND,
     focus_checked: bool,
-    _icon: HICON,
+    icon: HICON,
 }
 
 impl Tray {
@@ -61,8 +61,12 @@ impl Tray {
         Self {
             hwnd,
             focus_checked: false,
-            _icon: icon,
+            icon,
         }
+    }
+
+    pub fn focus_checked(&self) -> bool {
+        self.focus_checked
     }
 
     pub fn set_focus_checked(&mut self, on: bool) {
@@ -70,60 +74,72 @@ impl Tray {
     }
 
     pub fn handle_message(&mut self, lparam: LPARAM, ctx: &Arc<AppContext>) {
-        let msg = (lparam.0 & 0xFFFF) as u32;
-        if msg == WM_LBUTTONUP {
-            ctx.emit(AppEvent::Open(None));
-        } else if msg == WM_RBUTTONUP {
-            self.show_menu(ctx);
+        if let Some(next_focus) = handle_tray_message(self.hwnd, self.focus_checked, lparam, ctx) {
+            self.focus_checked = next_focus;
         }
     }
+}
 
-    fn show_menu(&mut self, ctx: &Arc<AppContext>) {
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
-            let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open Akari Notch\tCtrl+Alt+Space"));
-            let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings \u{2026}"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let focus_flag = if self.focus_checked { MF_CHECKED } else { MF_UNCHECKED };
-            let _ = AppendMenuW(menu, MF_STRING | focus_flag, ID_FOCUS, w!("Focus mode"));
-            let auto_on = autostart::is_enabled();
-            let auto_flag = if auto_on { MF_CHECKED } else { MF_UNCHECKED };
-            let _ = AppendMenuW(menu, MF_STRING | auto_flag, ID_AUTOSTART, w!("Start with Windows"));
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit Akari Notch"));
+/// Handles tray icon clicks without holding a WIN_STATE borrow across blocking TrackPopupMenu.
+pub fn handle_tray_message(hwnd: HWND, focus_checked: bool, lparam: LPARAM, ctx: &Arc<AppContext>) -> Option<bool> {
+    let msg = (lparam.0 & 0xFFFF) as u32;
+    if msg == WM_LBUTTONUP {
+        ctx.emit(AppEvent::Open(None));
+        None
+    } else if msg == WM_RBUTTONUP {
+        show_menu(hwnd, focus_checked, ctx)
+    } else {
+        None
+    }
+}
 
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
+fn show_menu(hwnd: HWND, focus_checked: bool, ctx: &Arc<AppContext>) -> Option<bool> {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return None };
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open Akari Notch\tCtrl+Alt+Space"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings \u{2026}"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let focus_flag = if focus_checked { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | focus_flag, ID_FOCUS, w!("Focus mode"));
+        let auto_on = autostart::is_enabled();
+        let auto_flag = if auto_on { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | auto_flag, ID_AUTOSTART, w!("Start with Windows"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit Akari Notch"));
 
-            match cmd.0 as usize {
-                ID_OPEN => ctx.emit(AppEvent::Open(None)),
-                ID_SETTINGS => ctx.emit(AppEvent::Open(Some("settings".into()))),
-                ID_FOCUS => {
-                    let next = !self.focus_checked;
-                    self.focus_checked = next;
-                    ctx.emit(AppEvent::FocusSet(next));
-                }
-                ID_AUTOSTART => {
-                    let next = !auto_on;
-                    if autostart::set_enabled(next).is_ok() {
-                        ctx.emit(AppEvent::TrayAutostart(next));
-                    }
-                }
-                ID_QUIT => ctx.emit(AppEvent::TrayQuit),
-                _ => {}
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x,
+            pt.y,
+            Some(0),
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, windows::Win32::Foundation::WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+
+        match cmd.0 as usize {
+            ID_OPEN => ctx.emit(AppEvent::Open(None)),
+            ID_SETTINGS => ctx.emit(AppEvent::Open(Some("settings".into()))),
+            ID_FOCUS => {
+                let next = !focus_checked;
+                ctx.emit(AppEvent::FocusSet(next));
+                return Some(next);
             }
+            ID_AUTOSTART => {
+                let next = !auto_on;
+                if autostart::set_enabled(next).is_ok() {
+                    ctx.emit(AppEvent::TrayAutostart(next));
+                }
+            }
+            ID_QUIT => ctx.emit(AppEvent::TrayQuit),
+            _ => {}
         }
+        None
     }
 }
 
@@ -137,6 +153,9 @@ impl Drop for Tray {
                 ..Default::default()
             };
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            if !self.icon.is_invalid() {
+                let _ = DestroyIcon(self.icon);
+            }
         }
     }
 }
@@ -154,5 +173,6 @@ fn dark_menus() {
             let flush_menu_themes: extern "system" fn() = std::mem::transmute(f);
             flush_menu_themes();
         }
+        let _ = windows::Win32::Foundation::FreeLibrary(uxtheme);
     }
 }

@@ -303,7 +303,7 @@ fn spawn_ping(ping: Arc<Ping>) {
                 IcmpSendEcho(handle, PING_TARGET, payload.as_ptr().cast(), payload.len() as u16, None, reply.as_mut_ptr().cast(), reply.len() as u32, 1000)
             };
             let ms = if n > 0 {
-                let r = unsafe { &*(reply.as_ptr() as *const ICMP_ECHO_REPLY) };
+                let r = unsafe { std::ptr::read_unaligned(reply.as_ptr() as *const ICMP_ECHO_REPLY) };
                 if r.Status == 0 { r.RoundTripTime as u64 } else { NO_PING }
             } else {
                 NO_PING

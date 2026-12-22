@@ -75,31 +75,34 @@ pub fn media_get(state: &MediaState) -> Option<NowPlaying> {
     Some(np)
 }
 
-// Async so the blocking `join()` doesn't stall the main thread.
+// Async so the blocking `join()` doesn't stall the async runtime workers.
 pub async fn media_control(ctx: Arc<AppContext>, action: String, position: Option<f64>) -> Result<(), String> {
-    let state = &ctx.media;
-    let shown = state.app_id();
-    let run = || -> windows::core::Result<()> {
-        let manager = SessionManager::RequestAsync()?.join()?;
-        let session = match sessions(&manager).into_iter().find(|s| app_id(s) == shown) {
-            Some(s) => s,
-            None => manager.GetCurrentSession()?,
+    let shown = ctx.media.app_id();
+    tokio::task::spawn_blocking(move || {
+        let run = || -> windows::core::Result<()> {
+            let manager = SessionManager::RequestAsync()?.join()?;
+            let session = match sessions(&manager).into_iter().find(|s| app_id(s) == shown) {
+                Some(s) => s,
+                None => manager.GetCurrentSession()?,
+            };
+            match action.as_str() {
+                "toggle" => session.TryTogglePlayPauseAsync()?.join()?,
+                "next" => session.TrySkipNextAsync()?.join()?,
+                "previous" => session.TrySkipPreviousAsync()?.join()?,
+                "seek" => {
+                    // Position relative to the timeline start, in 100 ns ticks.
+                    let start = session.GetTimelineProperties()?.StartTime()?.Duration;
+                    let ticks = start + (position.unwrap_or(0.0).max(0.0) * 10_000_000.0) as i64;
+                    session.TryChangePlaybackPositionAsync(ticks)?.join()?
+                }
+                _ => false,
+            };
+            Ok(())
         };
-        match action.as_str() {
-            "toggle" => session.TryTogglePlayPauseAsync()?.join()?,
-            "next" => session.TrySkipNextAsync()?.join()?,
-            "previous" => session.TrySkipPreviousAsync()?.join()?,
-            "seek" => {
-                // Position relative to the timeline start, in 100 ns ticks.
-                let start = session.GetTimelineProperties()?.StartTime()?.Duration;
-                let ticks = start + (position.unwrap_or(0.0).max(0.0) * 10_000_000.0) as i64;
-                session.TryChangePlaybackPositionAsync(ticks)?.join()?
-            }
-            _ => false,
-        };
-        Ok(())
-    };
-    run().map_err(|e| e.message())
+        run().map_err(|e| e.message())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 const POLL: Duration = Duration::from_millis(400);
@@ -224,7 +227,7 @@ fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPl
         artwork.since = Instant::now();
         artwork.clear();
         refresh_thumbnail(&props, artwork);
-    } else if artwork.data.is_none() || artwork.since.elapsed() < ARTWORK_SETTLE {
+    } else if artwork.since.elapsed() < ARTWORK_SETTLE {
         // Some apps deliver the cover shortly after the title, and until then
         // Windows may still hand out the previous track's cover (Spotifast).
         refresh_thumbnail(&props, artwork);
@@ -234,8 +237,9 @@ fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPl
     let is_playing = playback.PlaybackStatus()? == PlaybackStatus::Playing;
     let can_seek = playback.Controls().and_then(|c| c.IsPlaybackPositionEnabled()).unwrap_or(false);
     let timeline = session.GetTimelineProperties()?;
-    let duration = ticks_to_secs(timeline.EndTime()?.Duration - timeline.StartTime()?.Duration);
-    let mut position = ticks_to_secs(timeline.Position()?.Duration);
+    let start_ticks = timeline.StartTime()?.Duration;
+    let duration = ticks_to_secs((timeline.EndTime()?.Duration - start_ticks).max(0));
+    let mut position = ticks_to_secs((timeline.Position()?.Duration - start_ticks).max(0));
 
     // GSMTC reports the position only sporadically, so extrapolate to now.
     if is_playing {
@@ -256,19 +260,23 @@ fn refresh_thumbnail(
     props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
     artwork: &mut Artwork,
 ) {
-    match props.Thumbnail().ok().and_then(|t| read_thumbnail_bytes(&t).ok()) {
-        Some(bytes) => {
-            artwork.update_from_bytes(&bytes);
+    match props.Thumbnail() {
+        Ok(t) => {
+            if let Ok(bytes) = read_thumbnail_bytes(&t) {
+                artwork.update_from_bytes(&bytes);
+            }
         }
-        None => artwork.clear(),
+        Err(_) => artwork.clear(),
     }
 }
+
+const MAX_THUMBNAIL_BYTES: u32 = 16 * 1024 * 1024;
 
 fn read_thumbnail_bytes(reference: &windows::Storage::Streams::IRandomAccessStreamReference) -> windows::core::Result<Vec<u8>> {
     let stream = reference.OpenReadAsync()?.join()?;
     let size = stream.Size()?;
     let size_u32 = u32::try_from(size).map_err(|_| windows::core::Error::empty())?;
-    if size_u32 == 0 {
+    if size_u32 == 0 || size_u32 > MAX_THUMBNAIL_BYTES {
         return Err(windows::core::Error::empty());
     }
     let reader = DataReader::CreateDataReader(&stream)?;

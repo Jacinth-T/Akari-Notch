@@ -165,10 +165,12 @@ fn convert_image(input: &Path, output: &Path, target: &str, quality: u8, max_siz
             return Err("Target format not available for images".into());
         }
     };
-    result.map_err(|e| {
-        let _ = std::fs::remove_file(output);
-        format!("Conversion failed: {e}")
-    })
+    result
+        .and_then(|()| std::io::Write::flush(&mut writer).map_err(image::ImageError::IoError))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(output);
+            format!("Conversion failed: {e}")
+        })
 }
 
 /// DDS as BC3 (DXT5, with alpha) including a mipmap chain, the format games and mods
@@ -178,11 +180,12 @@ fn write_dds(img: &DynamicImage, w: &mut impl std::io::Write) -> image::ImageRes
     let levels = 32 - width.max(height).leading_zeros();
     let format = texpresso::Format::Bc3;
     let mut data = Vec::new();
-    let mut level = img.to_rgba8();
+    let base = img.to_rgba8();
+    let mut level = base.clone();
     for i in 0..levels {
         if i > 0 {
             let (lw, lh) = ((width >> i).max(1), (height >> i).max(1));
-            level = image::imageops::resize(&img.to_rgba8(), lw, lh, image::imageops::FilterType::Triangle);
+            level = image::imageops::resize(&base, lw, lh, image::imageops::FilterType::Triangle);
         }
         let (lw, lh) = (level.width() as usize, level.height() as usize);
         let mut out = vec![0u8; format.compressed_size(lw, lh)];

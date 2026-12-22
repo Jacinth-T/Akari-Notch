@@ -228,7 +228,9 @@ fn history_path(ctx: &AppContext, env: &str) -> Option<PathBuf> {
 
 /// Adds an intraday point (at most every 2 min, otherwise the last one is replaced).
 fn record_point(ctx: &AppContext, env: &str, today: &str, point: Point) -> Vec<Point> {
-    let Some(path) = ctx.data_dir().ok().map(|d| d.join(format!("trading-intraday-{env}.json"))) else { return vec![point] };
+    let Some(dir) = ctx.data_dir().ok() else { return vec![point] };
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("trading-intraday-{env}.json"));
     let mut day: Intraday = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     if day.date != today {
         day = Intraday { date: today.to_string(), points: vec![] };
@@ -241,7 +243,12 @@ fn record_point(ctx: &AppContext, env: &str, today: &str, point: Point) -> Vec<P
     } else {
         day.points.push(point);
     }
-    let _ = std::fs::write(&path, serde_json::to_vec(&day).unwrap_or_default());
+    if let Ok(bytes) = serde_json::to_vec(&day) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
     day.points
 }
 
@@ -260,6 +267,11 @@ fn record_snapshot(ctx: &AppContext, env: &str, snapshot: Snapshot) -> Vec<Snaps
     if history.len() > KEEP_DAYS {
         history.drain(..history.len() - KEEP_DAYS);
     }
-    let _ = std::fs::write(&path, serde_json::to_vec(&history).unwrap_or_default());
+    if let Ok(bytes) = serde_json::to_vec(&history) {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
     history
 }

@@ -2437,7 +2437,29 @@ impl App {
                     .map(display::monitor_scale_for_hwnd)
                     .unwrap_or(1.0);
                 let dx = (pt.x - sx) as f64 / scale as f64;
-                let next = (self.win_drag_start_offset + dx).clamp(-1600.0, 1600.0);
+                let max_off = self
+                    .ctx
+                    .hwnd()
+                    .map(|h| {
+                        let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO {
+                            cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        let mon = unsafe {
+                            windows::Win32::Graphics::Gdi::MonitorFromWindow(
+                                h,
+                                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+                            )
+                        };
+                        if unsafe { windows::Win32::Graphics::Gdi::GetMonitorInfoW(mon, &mut mi).as_bool() } {
+                            let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left) as f64 / scale as f64;
+                            ((mon_w - 760.0) * 0.5).max(0.0)
+                        } else {
+                            1600.0
+                        }
+                    })
+                    .unwrap_or(1600.0);
+                let next = (self.win_drag_start_offset + dx).clamp(-max_off, max_off);
                 if (next - self.win_drag_last_offset).abs() >= 1.0 {
                     self.win_drag_last_offset = next;
                     self.persisted.settings.display.offset = next;

@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MSG,
     SWP_NOACTIVATE, SWP_NOMOVE, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR,
-    WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -317,6 +317,7 @@ fn main() {
 
 fn render_and_schedule(hwnd: HWND, dt: f32) {
     let mut should_quit = false;
+    let mut recreate_scale: Option<f32> = None;
     WIN_STATE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else { return };
         let Some(st) = borrow.as_mut() else { return };
@@ -324,7 +325,12 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
         let dpi_dirty = PENDING_DPI_SCALE.with(|p| p.take()).is_some();
         let target_scale = display::monitor_scale_for_hwnd(hwnd);
         if dpi_dirty || (st.gfx.scale - target_scale).abs() >= 0.001 {
-            let _ = st.gfx.set_scale(target_scale);
+            if let Err(err) = st.gfx.set_scale(target_scale) {
+                if GfxDevice::is_device_lost_error(&err) {
+                    recreate_scale = Some(target_scale);
+                    return;
+                }
+            }
             if !display::is_placing() {
                 let (want_w, want_h) =
                     display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, target_scale as f64);
@@ -360,10 +366,16 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
         if st.app.needs_render || anim {
             st.app.needs_render = false;
             let mut ui = std::mem::take(&mut st.app.ui);
-            let _ = st.gfx.render(|canvas| {
+            let render_res = st.gfx.render(|canvas| {
                 views::draw_notch(canvas, &mut ui, &mut st.app);
             });
             st.app.ui = ui;
+            if let Err(err) = render_res {
+                if GfxDevice::is_device_lost_error(&err) {
+                    recreate_scale = Some(target_scale);
+                    st.app.needs_render = true;
+                }
+            }
             // Push the newly rendered animated hit rect immediately so hit_test tracks it.
             st.app.sync_hit_test();
         }
@@ -383,6 +395,20 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
     if should_quit {
         unsafe {
             let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+    if let Some(scale) = recreate_scale {
+        if let Ok(new_gfx) = GfxDevice::new_for_window(hwnd, scale) {
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.gfx = new_gfx;
+                        st.app.needs_render = true;
+                        st.app.ctx.hit_test.refresh();
+                    }
+                }
+            });
         }
     }
 }
@@ -455,14 +481,24 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_TRAY => {
-            WIN_STATE.with(|cell| {
-                if let Ok(mut b) = cell.try_borrow_mut() {
-                    if let Some(st) = b.as_mut() {
-                        let ctx = st.app.ctx.clone();
-                        st.tray.handle_message(lparam, &ctx);
-                    }
-                }
+            let tray_info = WIN_STATE.with(|cell| {
+                cell.try_borrow().ok().and_then(|b| {
+                    b.as_ref().map(|st| (st.tray.focus_checked(), st.app.ctx.clone()))
+                })
             });
+            if let Some((focus_checked, ctx)) = tray_info {
+                // Run blocking TrackPopupMenu outside WIN_STATE borrow so timers/events/alarms stay alive.
+                let next_focus = tray::handle_tray_message(hwnd, focus_checked, lparam, &ctx);
+                if let Some(next) = next_focus {
+                    WIN_STATE.with(|cell| {
+                        if let Ok(mut b) = cell.try_borrow_mut() {
+                            if let Some(st) = b.as_mut() {
+                                st.tray.set_focus_checked(next);
+                            }
+                        }
+                    });
+                }
+            }
             drain_events(hwnd);
             LRESULT(0)
         }
@@ -638,25 +674,7 @@ unsafe extern "system" fn wnd_proc(
                         applied = true;
                         let _ = st.gfx.set_scale(scale);
                         if !display::is_placing() {
-                            if lparam.0 != 0 {
-                                let sr = *(lparam.0 as *const RECT);
-                                let (w, h) = display::scaled_size(
-                                    LOGICAL_W as f64,
-                                    LOGICAL_H as f64,
-                                    scale as f64,
-                                );
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    Some(HWND_TOPMOST),
-                                    sr.left,
-                                    sr.top,
-                                    w,
-                                    h,
-                                    SWP_NOACTIVATE,
-                                );
-                            } else {
-                                display::place_hwnd(hwnd, &st.app.ctx.display);
-                            }
+                            display::place_hwnd(hwnd, &st.app.ctx.display);
                         }
                         st.app.ctx.hit_test.refresh();
                         st.app.needs_render = true;
@@ -665,6 +683,25 @@ unsafe extern "system" fn wnd_proc(
                     }
                 } else {
                     PENDING_DPI_SCALE.with(|p| p.set(Some(scale)));
+                }
+            });
+            if applied {
+                render_and_schedule(hwnd, 0.0);
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            let mut applied = false;
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        applied = true;
+                        display::place_hwnd(hwnd, &st.app.ctx.display);
+                        let scale = display::monitor_scale_for_hwnd(hwnd);
+                        let _ = st.gfx.set_scale(scale);
+                        st.app.ctx.hit_test.refresh();
+                        st.app.needs_render = true;
+                    }
                 }
             });
             if applied {

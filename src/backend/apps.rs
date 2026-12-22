@@ -64,6 +64,27 @@ pub struct AppsState {
     pub added: Mutex<Vec<AppEntry>>,
     pub loaded: AtomicBool,
     pub icon_cache: Mutex<HashMap<String, CachedIcon>>,
+    pub failed_icons: Mutex<HashMap<String, u64>>,
+}
+
+struct DialogGuard(Arc<AppContext>);
+impl DialogGuard {
+    fn enter(ctx: &Arc<AppContext>) -> Self {
+        ctx.display.set_dialog_open(true);
+        if let Some(hwnd) = ctx.hwnd() {
+            set_always_on_top(hwnd, false);
+        }
+        Self(ctx.clone())
+    }
+}
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        self.0.display.set_dialog_open(false);
+        if let Some(hwnd) = self.0.hwnd() {
+            set_always_on_top(hwnd, true);
+        }
+        self.0.hit_test.refresh();
+    }
 }
 
 /// Normalizes a filesystem path for stable ID generation and availability checks.
@@ -417,13 +438,10 @@ pub async fn launch_target_admin(
         return Err("unsupported".to_string());
     }
 
-    ctx.display.set_dialog_open(true);
+    let _guard = DialogGuard::enter(&ctx);
     let own_hwnd = ctx.hwnd().map(|h| h.0 as isize);
-    if let Some(hwnd) = ctx.hwnd() {
-        set_always_on_top(hwnd, false);
-    }
-
-    let res = tokio::task::spawn_blocking(move || {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    ctx.spawn_sta("notch-runas", move || {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
         let wide_path: Vec<u16> = trimmed.encode_utf16().chain(Some(0)).collect();
         let mut info = SHELLEXECUTEINFOW {
@@ -441,24 +459,20 @@ pub async fn launch_target_admin(
                 CoUninitialize();
             }
         }
-        match exec_res {
+        let res = match exec_res {
             Ok(()) => Ok(true),
             Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(false),
             Err(e) => Err(format!("Failed to launch '{}' as administrator: {}", trimmed, e)),
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-
-    ctx.display.set_dialog_open(false);
+        };
+        let _ = tx.send(res);
+    });
+    let res = rx.await.map_err(|e| e.to_string())?;
+    drop(_guard);
     if let Some(hwnd) = ctx.hwnd() {
-        set_always_on_top(hwnd, true);
         if !matches!(res, Ok(true)) {
             unsafe { let _ = SetForegroundWindow(hwnd); }
         }
     }
-    ctx.hit_test.refresh();
-
     res
 }
 
@@ -639,27 +653,22 @@ fn open_app_file_dialog(own_hwnd: Option<isize>) -> Result<Option<PickedApp>, St
 
 /// Opens a native file picker for adding a portable `.exe` or `.lnk` app.
 /// Temporarily suspends the notch's always-on-top polling so the dialog never opens behind it.
-async fn run_native_dialog<T, F>(ctx: &AppContext, f: F) -> Result<T, String>
+async fn run_native_dialog<T, F>(ctx: &Arc<AppContext>, f: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(Option<isize>) -> Result<T, String> + Send + 'static,
 {
-    ctx.display.set_dialog_open(true);
+    let guard = DialogGuard::enter(ctx);
     let own_hwnd = ctx.hwnd().map(|h| h.0 as isize);
-    if let Some(hwnd) = ctx.hwnd() {
-        set_always_on_top(hwnd, false);
-    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     ctx.spawn_sta("notch-dialog", move || {
         let _ = tx.send(f(own_hwnd));
     });
     let res = rx.await.map_err(|e| e.to_string())?;
-    ctx.display.set_dialog_open(false);
+    drop(guard);
     if let Some(hwnd) = ctx.hwnd() {
-        set_always_on_top(hwnd, true);
         unsafe { let _ = SetForegroundWindow(hwnd); }
     }
-    ctx.hit_test.refresh();
     res
 }
 
@@ -733,6 +742,10 @@ fn open_icon_file_dialog(own_hwnd: Option<isize>) -> Result<Option<String>, Stri
         return Err("unsupported".to_string());
     }
 
+    const MAX_ICON_FILE_BYTES: u64 = 50 * 1024 * 1024;
+    if std::fs::metadata(path).ok().is_none_or(|m| m.len() > MAX_ICON_FILE_BYTES) {
+        return Err("invalid_image".to_string());
+    }
     let img = image::open(path).map_err(|_| "invalid_image".to_string())?;
     let resized = img.resize(128, 128, image::imageops::FilterType::Lanczos3);
     let mut png = Vec::new();
@@ -922,7 +935,10 @@ pub async fn get_path_icon(path: String) -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    tokio::task::spawn_blocking(move || {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("notch-lp-icon".into())
+        .spawn(move || {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
 
         let mut png_bytes = extract_shell_item_icon_size(&trimmed, 128);
@@ -952,15 +968,15 @@ pub async fn get_path_icon(path: String) -> Result<Option<String>, String> {
             }
         }
 
-        png_bytes.map(|bytes| {
+        let _ = tx.send(png_bytes.map(|bytes| {
             format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(&bytes)
             )
-        })
+        }));
     })
-    .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
 }
 
 /// Converts a Win32 HICON to PNG bytes.
@@ -1091,6 +1107,9 @@ pub async fn get_app_icon(
             return Ok(Some(cached.data_url.clone()));
         }
     }
+    if state.failed_icons.lock().unwrap().get(&id).copied() == Some(mtime) {
+        return Ok(None);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     let ctx2 = ctx.clone();
     ctx.spawn_sta("notch-icon", move || {
@@ -1125,6 +1144,7 @@ pub async fn get_app_icon(
             unsafe { CoUninitialize(); }
         }
         let Some(png_bytes) = png_bytes else {
+            ctx2.apps.failed_icons.lock().unwrap().insert(id, mtime);
             let _ = tx.send(None);
             return;
         };

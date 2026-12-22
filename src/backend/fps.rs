@@ -116,7 +116,7 @@ fn foreground_pid() -> u32 {
 
 /// Buffer for EVENT_TRACE_PROPERTIES + session name (must follow directly).
 struct Props {
-    buf: Vec<u8>,
+    buf: Vec<u64>,
 }
 
 impl Props {
@@ -124,7 +124,8 @@ impl Props {
         // Room for any session name (incl. the probe); ControlTrace writes it back.
         let name_len = 1024 * 2;
         let size = std::mem::size_of::<EVENT_TRACE_PROPERTIES>() + name_len;
-        let mut buf = vec![0u8; size];
+        let words = size.div_ceil(std::mem::size_of::<u64>());
+        let mut buf = vec![0u64; words];
         let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
         unsafe {
             (*p).Wnode.BufferSize = size as u32;
@@ -200,8 +201,13 @@ fn run() {
 
     // Watchdog: stop the session when nobody polls, so ProcessTrace returns.
     let watch_name = name.clone();
+    let trace_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let trace_done_w = std::sync::Arc::clone(&trace_done);
     thread::spawn(move || loop {
         thread::sleep(Duration::from_secs(1));
+        if trace_done_w.load(std::sync::atomic::Ordering::Acquire) {
+            break;
+        }
         let idle = counter().lock().unwrap().wanted_at.is_none_or(|t| t.elapsed() > IDLE);
         if idle {
             stop_session(&watch_name);
@@ -213,6 +219,7 @@ fn run() {
         let _ = ProcessTrace(&[trace], None, None);
         let _ = CloseTrace(trace);
     }
+    trace_done.store(true, std::sync::atomic::Ordering::Release);
     let mut c = counter().lock().unwrap();
     c.running = false;
     c.counts.clear();
@@ -301,7 +308,7 @@ mod unlock {
             OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
             let mut len = 0;
             let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
-            let mut buf = vec![0u8; len as usize];
+            let mut buf = vec![0u64; (len as usize).div_ceil(std::mem::size_of::<u64>()).max(1)];
             let ok = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), len, &mut len);
             let _ = CloseHandle(token);
             ok.ok()?;

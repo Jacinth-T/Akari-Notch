@@ -100,7 +100,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
                 let mut ring = samples.lock().unwrap();
                 let missing = FFT_SIZE.saturating_sub(ring.len());
                 for (i, slot) in buffer.iter_mut().enumerate() {
-                    let s = if i < missing { 0.0 } else { ring[i - missing] };
+                    let s = if i < missing { 0.0 } else { ring.get(i - missing).copied().unwrap_or(0.0) };
                     *slot = Complex::new(s * window[i], 0.0);
                 }
                 // Drop consumed samples so silence is detected as silence.
@@ -114,10 +114,9 @@ pub fn spawn(ctx: Arc<AppContext>) {
             }
             fft.process(&mut buffer);
 
-            let bin_hz = sample_rate / FFT_SIZE as f32;
             for (band, &(lo, hi)) in BANDS.iter().enumerate() {
-                let (from, to) = ((lo / bin_hz) as usize, ((hi / bin_hz) as usize).min(FFT_SIZE / 2));
-                let energy: f32 = buffer[from..to.max(from + 1)].iter().map(|c| c.norm()).sum::<f32>() / (to - from).max(1) as f32;
+                let Some((from, to)) = fft_band_range(lo, hi, sample_rate, FFT_SIZE) else { continue };
+                let energy: f32 = buffer[from..to].iter().map(|c| c.norm()).sum::<f32>() / (to - from).max(1) as f32;
 
                 peaks[band] = energy.max(peaks[band] * 0.996).max(1e-3);
                 // Below the noise floor counts as silence.
@@ -172,4 +171,31 @@ fn open(samples: Arc<Mutex<VecDeque<f32>>>, failed: Arc<AtomicBool>) -> Option<(
     .ok()?;
     stream.play().ok()?;
     Some((stream, rate, id))
+}
+
+fn fft_band_range(lo: f32, hi: f32, sample_rate: f32, fft_size: usize) -> Option<(usize, usize)> {
+    let half = fft_size / 2;
+    if half == 0 || !sample_rate.is_finite() || sample_rate <= 0.0 {
+        return None;
+    }
+    let bin_hz = sample_rate / fft_size as f32;
+    if !bin_hz.is_finite() || bin_hz <= 0.0 {
+        return None;
+    }
+    let from = ((lo / bin_hz).max(0.0) as usize).min(half.saturating_sub(1));
+    let to = ((hi / bin_hz).max(0.0) as usize).min(half).max(from + 1);
+    Some((from, to))
+}
+
+#[cfg(test)]
+mod batch4_audio_tests {
+    use super::fft_band_range;
+
+    #[test]
+    fn fft_band_range_handles_zero_and_low_rate() {
+        assert_eq!(fft_band_range(40.0, 160.0, 0.0, 1024), None);
+        assert_eq!(fft_band_range(40.0, 160.0, f32::NAN, 1024), None);
+        let (from, to) = fft_band_range(2400.0, 9000.0, 2000.0, 1024).unwrap();
+        assert!(from < to && to <= 512);
+    }
 }

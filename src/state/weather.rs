@@ -130,6 +130,8 @@ pub async fn search_places(query: &str) -> Result<Vec<PlaceCandidate>, String> {
         .send()
         .await
         .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
         .json()
         .await
         .map_err(|e| e.to_string())?;

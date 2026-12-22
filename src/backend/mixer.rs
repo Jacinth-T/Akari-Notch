@@ -209,7 +209,7 @@ fn description(path: &str) -> Option<String> {
         if !VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(r"\VarFileInfo\Translation"), &mut ptr, &mut len).as_bool() || len < 4 {
             return None;
         }
-        let pair = *(ptr as *const [u16; 2]);
+        let pair = std::ptr::read_unaligned(ptr as *const [u16; 2]);
         let key = format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", pair[0], pair[1]);
         if !VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(key), &mut ptr, &mut len).as_bool() || len == 0 {
             return None;
@@ -248,7 +248,11 @@ unsafe fn icon_to_png(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> O
         if GetObjectW(ii.hbmColor.into(), std::mem::size_of::<BITMAP>() as i32, Some((&mut bm as *mut BITMAP).cast())) == 0 {
             return None;
         }
-        let (w, h) = (bm.bmWidth, bm.bmHeight);
+        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let buf_len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -259,7 +263,7 @@ unsafe fn icon_to_png(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> O
             biCompression: BI_RGB.0,
             ..Default::default()
         };
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; buf_len];
         let dc = CreateCompatibleDC(None);
         let lines = GetDIBits(dc, ii.hbmColor, 0, h as u32, Some(px.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
         let _ = DeleteDC(dc);
@@ -347,7 +351,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return TRUE;
     }
     let len = GetWindowTextLengthW(hwnd);
-    if len == 0 {
+    if len <= 0 {
         return TRUE;
     }
     let mut pid = 0u32;

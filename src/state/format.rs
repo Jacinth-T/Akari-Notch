@@ -23,7 +23,7 @@ pub fn format_money(value: f64, currency: &str, signed: bool, compact: bool) -> 
     } else {
         group_thousands(&format!("{:.2}", abs))
     };
-    if sym.len() > 2 && !sym.ends_with(' ') {
+    if sym.chars().count() > 2 && !sym.ends_with(' ') {
         format!("{sign}{num} {sym}")
     } else {
         format!("{sign}{sym}{num}")
@@ -235,4 +235,16 @@ fn group_thousands(s: &str) -> String {
         out.push_str(f);
     }
     out
+}
+
+#[cfg(test)]
+mod batch4_format_tests {
+    use super::format_money;
+
+    #[test]
+    fn eur_symbol_is_prefix() {
+        assert_eq!(format_money(10.0, "EUR", false, false), "€10.00");
+        assert_eq!(format_money(10.0, "USD", false, false), "$10.00");
+        assert_eq!(format_money(10.0, "SEK", false, false), "10.00 SEK");
+    }
 }
