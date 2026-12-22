@@ -1,0 +1,460 @@
+pub mod text_edit;
+pub mod theme;
+pub mod widgets;
+
+use std::collections::HashMap;
+
+use crate::gfx::{Canvas, Color, IconId, Rect};
+use crate::gfx::motion::SpringVal;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorKind {
+    Default,
+    Pointer,
+    IBeam,
+    Grab,
+    Grabbing,
+}
+
+#[derive(Clone, Debug)]
+pub enum Action {
+    // Shell
+    NotchClick,
+    TogglePin,
+    EnterFocusMode,
+    NavigateTab(String),
+    ToggleSettings,
+    OpenSettingsSection(String),
+    DismissNotice,
+    // Overview
+    TogglePresentation,
+    ToggleFocusDnd,
+    ToggleMasterMute,
+    SetMasterVolume(f32),
+    // Media
+    MediaOpenSource,
+    MediaPrev,
+    MediaToggle,
+    MediaNext,
+    MediaToggleMixer,
+    MixerToggleMute(String), // "system" or app id
+    MixerSetLevel(String, f32),
+    MediaSeek(f32),
+    // Timer
+    TimerMode(crate::state::TimerMode),
+    TimerPreset(u64),
+    TimerEditCustom,
+    TimerSubmitCustom,
+    TimerCancelCustom,
+    TimerStartPause,
+    TimerReset,
+    TimerSilence,
+    TimerDismiss,
+    // Todos
+    TodoAdd,
+    TodoToggle(String),
+    TodoStar(String),
+    TodoDelete(String),
+    // Clipboard
+    ClipFilter(String),
+    ClipClear,
+    ClipCardClick(u64),
+    ClipCopy(u64),
+    ClipRemove(u64),
+    ClipClosePreview,
+    // Shelf
+    ShelfPasteHint,
+    ShelfCopyAll,
+    ShelfClear,
+    ShelfOpen(String),
+    ShelfReveal(String),
+    ShelfCopy(String),
+    ShelfRemove(String),
+    // Ask
+    AskClear,
+    AskQuickAction(usize),
+    AskSendOrStop,
+    AskCopyMsg(usize),
+    // Convert
+    ConvertMode(bool), // true = units
+    ConvertTarget(String),
+    ConvertSize(u32),
+    ConvertQuality(f32),
+    ConvertStart,
+    ConvertClear,
+    ConvertReveal(String),
+    ConvertReset,
+    UnitCategory(String),
+    UnitSwap,
+    UnitSelectFromOpen,
+    UnitSelectToOpen,
+    UnitPickFrom(String),
+    UnitPickTo(String),
+    // Trading
+    TradingRange(String),
+    TradingRefresh,
+    // Usage
+    UsageRefresh,
+    // Weather
+    WeatherOpenSearch,
+    WeatherCancelSearch,
+    WeatherDetectIp,
+    WeatherPickPlace(usize),
+    // Discord
+    DiscordAction(String),
+    // Vault
+    VaultKind(bool), // true = totp
+    VaultToggleLock,
+    VaultOpenAdd,
+    VaultReset,
+    VaultCancelFlow,
+    VaultHelloRetry,
+    VaultReveal(String),
+    VaultCopy(String, String),
+    VaultEdit(String),
+    VaultDelete(String),
+    VaultSavePassword,
+    VaultGeneratePassword,
+    VaultGenDigitsToggle,
+    VaultGenSymbolsToggle,
+    VaultGenLength(f32),
+    VaultScanQr,
+    VaultDiscardScan,
+    VaultSaveTotp,
+    // Apps
+    AppsClearQuery,
+    AppsAdd,
+    AppsLaunch(String),
+    AppsTogglePin(String),
+    AppsRemoveAdded(String),
+    // Launchpad
+    LpOpenAdd,
+    LpLaunch(String),
+    LpEdit(String),
+    LpRunAdmin(String),
+    LpDelete(String),
+    LpFormBrowseTarget,
+    LpFormBrowseIcon,
+    LpFormClearIcon,
+    LpFormPickSuggestion(usize),
+    LpFormCancel,
+    LpFormSubmit,
+    // Settings
+    SettingsPage(String),
+    SettingsSetOpenMode(crate::state::OpenMode),
+    SettingsSetHoverDelay(crate::state::HoverDelay),
+    SettingsToggleAutostart,
+    SettingsSetDesign(crate::state::DesignMode),
+    SettingsSetClockFormat(crate::state::ClockFormat),
+    SettingsToggleClockWhileMusic,
+    SettingsSetVisibility(crate::state::VisibilityMode),
+    SettingsOpenMonitorSelect,
+    SettingsPickMonitor(Option<String>),
+    SettingsResetOffset,
+    SettingsSetIdleStyle(crate::state::IdleStyle),
+    SettingsToggleFocusMode,
+    SettingsSetFocusStyle(crate::state::FocusStyle),
+    SettingsSetGamingMode(crate::state::GamingMode),
+    SettingsUnlockFps,
+    SettingsTogglePrivacyDots,
+    SettingsTogglePresentation,
+    SettingsTogglePresentationAuto,
+    SettingsToggleTool(String),
+    SettingsToggleLyrics,
+    SettingsWeatherMode(bool), // true = auto
+    SettingsTempUnit(crate::state::TempUnit),
+    SettingsWeatherToggleCity,
+    SettingsAlarmPreviewToggle,
+    SettingsAlarmSelectOpen,
+    SettingsAlarmPick(crate::audio_alarm::AlarmSound),
+    SettingsAlarmVolume(f32),
+    SettingsAlarmDuration(i32),
+    SettingsVaultSetup,
+    SettingsVaultToggleHello,
+    SettingsVaultTogglePinPw,
+    SettingsVaultTogglePinTotp,
+    SettingsVaultChangePin,
+    SettingsVaultReset,
+    SettingsAskProvider(crate::state::AskProvider),
+    SettingsAskEffort(crate::state::AskEffort),
+    SettingsUsageToggle(String),
+    SettingsDiscordSaveClientId,
+    SettingsTradingEnv(crate::state::TradingEnv),
+    SettingsSecretSaveOrDelete(String),
+    SettingsSecretToggleEye(String),
+    // Generic popup / field controls
+    FocusInput(String),
+    ToggleFieldEye(String),
+    ClosePopup,
+}
+
+#[derive(Clone, Debug)]
+pub enum HitKind {
+    Click(Action),
+    RightClick(Action),
+    Slider { id: String, rect: Rect, min: f32, max: f32, step: f32, on_change: SliderTarget },
+    DragHandle,
+    HoverId(String),
+    LaunchpadTile(String),
+    ToolReorderRow(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum SliderTarget {
+    MasterVolume,
+    MixerApp(String),
+    MediaSeek,
+    ConvertQuality,
+    VaultGenLen,
+    AlarmVolume,
+}
+
+#[derive(Clone, Debug)]
+pub struct HitZone {
+    pub id: String,
+    pub rect: Rect,
+    pub kind: HitKind,
+    pub cursor: CursorKind,
+    pub tooltip: Option<String>,
+    pub interactive: bool, // false for NotchShape background (allows triple-click focus exit)
+    pub layer: u8,         // 0 = base, 1 = content, 2 = overlay/popover
+}
+
+#[derive(Clone, Debug)]
+pub struct ScrollZone {
+    pub id: String,
+    pub rect: Rect,
+    pub max_scroll: f32,
+    pub horizontal: bool,
+}
+
+pub struct UiFrame {
+    pub hits: Vec<HitZone>,
+    pub scrolls: Vec<ScrollZone>,
+    pub clip_stack: Vec<Rect>,
+    pub hovered_id: Option<String>,
+    pub pressed_id: Option<String>,
+    pub focused_input: Option<String>,
+    pub mx: f32,
+    pub my: f32,
+    pub caret_blink_on: bool,
+    pub anim_time: f32,
+    pub pills: HashMap<String, SpringVal>,
+    pub switches: HashMap<String, SpringVal>,
+}
+
+impl Default for UiFrame {
+    fn default() -> Self {
+        Self {
+            hits: Vec::new(),
+            scrolls: Vec::new(),
+            clip_stack: Vec::new(),
+            hovered_id: None,
+            pressed_id: None,
+            focused_input: None,
+            mx: -9999.0,
+            my: -9999.0,
+            caret_blink_on: true,
+            anim_time: 0.0,
+            pills: HashMap::new(),
+            switches: HashMap::new(),
+        }
+    }
+}
+
+impl UiFrame {
+    pub fn begin_frame(&mut self) {
+        self.hits.clear();
+        self.scrolls.clear();
+        self.clip_stack.clear();
+    }
+
+    pub fn push_clip(&mut self, rect: Rect) {
+        let next = match self.clip_stack.last().copied() {
+            Some(prev) => prev.intersect(rect).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
+            None => rect,
+        };
+        self.clip_stack.push(next);
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.clip_stack.pop();
+    }
+
+    fn clip_rect(&self, rect: Rect) -> Option<Rect> {
+        match self.clip_stack.last().copied() {
+            Some(c) => rect.intersect(c),
+            None => Some(rect),
+        }
+    }
+
+    pub fn push_hit(&mut self, mut zone: HitZone) {
+        let Some(cr) = self.clip_rect(zone.rect) else { return };
+        zone.rect = cr;
+        self.hits.push(zone);
+    }
+
+    pub fn click(&mut self, id: impl Into<String>, rect: Rect, action: Action) {
+        self.push_hit(HitZone {
+            id: id.into(),
+            rect,
+            kind: HitKind::Click(action),
+            cursor: CursorKind::Pointer,
+            tooltip: None,
+            interactive: true,
+            layer: 1,
+        });
+    }
+
+    pub fn click_tip(&mut self, id: impl Into<String>, rect: Rect, action: Action, tip: impl Into<String>) {
+        self.push_hit(HitZone {
+            id: id.into(),
+            rect,
+            kind: HitKind::Click(action),
+            cursor: CursorKind::Pointer,
+            tooltip: Some(tip.into()),
+            interactive: true,
+            layer: 1,
+        });
+    }
+
+    pub fn click_layer(&mut self, id: impl Into<String>, rect: Rect, action: Action, layer: u8) {
+        self.push_hit(HitZone {
+            id: id.into(),
+            rect,
+            kind: HitKind::Click(action),
+            cursor: CursorKind::Pointer,
+            tooltip: None,
+            interactive: true,
+            layer,
+        });
+    }
+
+    pub fn input_hit(&mut self, id: impl Into<String>, rect: Rect, layer: u8) {
+        let id_s = id.into();
+        self.push_hit(HitZone {
+            id: format!("in:{id_s}"),
+            rect,
+            kind: HitKind::Click(Action::FocusInput(id_s)),
+            cursor: CursorKind::IBeam,
+            tooltip: None,
+            interactive: true,
+            layer,
+        });
+    }
+
+    pub fn scroll_area(&mut self, id: impl Into<String>, rect: Rect, max_scroll: f32, horizontal: bool) {
+        self.scrolls.push(ScrollZone {
+            id: id.into(),
+            rect,
+            max_scroll: max_scroll.max(0.0),
+            horizontal,
+        });
+    }
+
+    pub fn is_hovered(&self, id: &str) -> bool {
+        self.hovered_id.as_deref() == Some(id)
+    }
+
+    pub fn is_pressed(&self, id: &str) -> bool {
+        self.pressed_id.as_deref() == Some(id)
+    }
+
+    pub fn press_scale(&self, id: &str, wide: bool) -> f32 {
+        if self.is_pressed(id) {
+            if wide { 0.985 } else { 0.94 }
+        } else {
+            1.0
+        }
+    }
+
+    pub fn pill_pos(&mut self, key: &str, target: f32) -> f32 {
+        let sp = self.pills.entry(key.to_string()).or_insert_with(|| SpringVal::new(target));
+        sp.set_target(target, crate::gfx::motion::SPRING_SNAPPY);
+        sp.value
+    }
+
+    pub fn switch_pos(&mut self, key: &str, checked: bool) -> f32 {
+        let target = if checked { 1.0 } else { 0.0 };
+        let sp = self.switches.entry(key.to_string()).or_insert_with(|| SpringVal::new(target));
+        sp.set_target(target, crate::gfx::motion::SPRING_SNAPPY);
+        sp.value
+    }
+
+    pub fn step_animations(&mut self, dt: f32) -> bool {
+        let mut active = false;
+        for sp in self.pills.values_mut() {
+            if sp.step(dt) { active = true; }
+        }
+        for sp in self.switches.values_mut() {
+            if sp.step(dt) { active = true; }
+        }
+        active
+    }
+
+    pub fn hit_test_top(&self, x: f32, y: f32) -> Option<&HitZone> {
+        let mut best: Option<&HitZone> = None;
+        for z in self.hits.iter().rev() {
+            if z.rect.contains(x, y) {
+                match best {
+                    None => best = Some(z),
+                    Some(b) if z.layer > b.layer => best = Some(z),
+                    _ => {}
+                }
+            }
+        }
+        best
+    }
+
+    pub fn hovered_in_rect(&self, r: Rect) -> bool {
+        r.contains(self.mx, self.my)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SelectOption {
+    pub label: String,
+    pub action: Action,
+    pub selected: bool,
+    pub icon: Option<IconId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SelectPopup {
+    pub id: String,
+    pub anchor: Rect,
+    pub options: Vec<SelectOption>,
+    pub scroll: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenuItem {
+    pub label: String,
+    pub icon: IconId,
+    pub action: Action,
+    pub danger: bool,
+    pub divider_before: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextMenuPopup {
+    pub x: f32,
+    pub y: f32,
+    pub items: Vec<ContextMenuItem>,
+}
+
+/// Draws subtle hover tooltip near cursor.
+pub fn draw_tooltip(canvas: &mut Canvas<'_>, text: &str, mx: f32, my: f32, design: crate::state::DesignMode) {
+    if text.is_empty() { return; }
+    let st = theme::caption(design).weight(500);
+    let (tw, _) = canvas.measure_text(text, st, 280.0);
+    let w = (tw + 14.0).min(294.0);
+    let h = 22.0;
+    let x = (mx - w * 0.5).clamp(8.0, canvas.w - w - 8.0);
+    let y = (my + 18.0).min(canvas.h - h - 8.0);
+    let r = Rect::new(x, y, w, h);
+    canvas.draw_rrect_shadow(r, 6.0, 4.0, 8.0, Color::rgba(0, 0, 0, 0.55));
+    canvas.fill_rrect(r, 6.0, theme::ELEVATED);
+    canvas.stroke_rrect(r, 6.0, 1.0, theme::SEPARATOR);
+    canvas.draw_text(text, r.inset(7.0, 0.0), st, theme::LABEL, crate::gfx::Align::Center, crate::gfx::VAlign::Middle);
+}

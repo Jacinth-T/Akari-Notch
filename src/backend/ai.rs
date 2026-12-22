@@ -1,0 +1,198 @@
+//! Ask: AI chat with streaming.
+//!
+//! Providers:
+//! - `openrouter`, `openai`, `custom`: OpenAI-compatible `/chat/completions` (SSE).
+//!   Effort as `reasoning_effort` (OpenRouter: `reasoning.effort`).
+//! - `anthropic`: Claude Messages API (SSE), effort as `output_config.effort`.
+//!
+//! The key comes from Credential Manager (`ai.<provider>`) and only leaves Rust in the
+//! Authorization header. Chunks go to the frontend as `ai://delta`; `ai_cancel` stops
+//! a running stream.
+
+use std::collections::HashSet;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use crate::app_ctx::{AppContext, AppEvent};
+
+use crate::backend::secrets;
+
+const SYSTEM_PROMPT: &str = "You are Ask, a fast assistant in a small notch at the top edge of the screen. \
+Answer concisely and directly in the language of the question. No markdown overhead: short paragraphs, lists only when needed.";
+
+/// Claude models where the server falls back to a suitable model on refusal
+/// (`fallbacks: "default"`).
+const CLAUDE_FALLBACK_MODELS: &[&str] = &["claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5"];
+
+#[derive(Clone, Deserialize)]
+pub struct Msg {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatConfig {
+    pub provider: String,
+    pub base_url: Option<String>,
+    pub model: String,
+    /// low | medium | high | xhigh
+    pub effort: Option<String>,
+}
+
+#[derive(Default)]
+pub struct AiState {
+    cancelled: Mutex<HashSet<String>>,
+}
+
+#[derive(Clone, Serialize)]
+struct Delta<'a> {
+    id: &'a str,
+    text: &'a str,
+}
+
+pub async fn ai_chat(id: String, config: ChatConfig, messages: Vec<Msg>, ctx: Arc<AppContext>) -> Result<(), String> {
+    let key = secrets::read(&format!("ai.{}", config.provider)).ok_or("no-key")?;
+    let result = stream_chat(&config, &key, &messages, |text| {
+        ctx.emit(AppEvent::AiDelta { id: id.clone(), text: text.to_string() });
+    }, || ctx.ai.cancelled.lock().unwrap().contains(&id))
+    .await;
+    ctx.ai.cancelled.lock().unwrap().remove(&id);
+    result
+}
+
+pub fn ai_cancel(id: String, ctx: &AppContext) {
+    ctx.ai.cancelled.lock().unwrap().insert(id);
+}
+
+/// Core without Tauri, so backend tests can use it too.
+pub async fn stream_chat(
+    config: &ChatConfig,
+    key: &str,
+    messages: &[Msg],
+    mut on_delta: impl FnMut(&str),
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    let model = config.model.trim();
+    if model.is_empty() {
+        return Err("No model set".into());
+    }
+    let effort = config.effort.as_deref().filter(|e| !e.is_empty());
+    let anthropic = config.provider == "anthropic";
+
+    let url = match config.provider.as_str() {
+        "anthropic" => "https://api.anthropic.com/v1/messages".to_string(),
+        "openai" => "https://api.openai.com/v1/chat/completions".to_string(),
+        "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
+        "custom" => {
+            let base = config.base_url.as_deref().unwrap_or("").trim().trim_end_matches('/');
+            if !(base.starts_with("https://") || base.starts_with("http://localhost") || base.starts_with("http://127.0.0.1")) {
+                return Err("Base URL must start with https://".into());
+            }
+            format!("{base}/chat/completions")
+        }
+        other => return Err(format!("Unknown provider: {other}")),
+    };
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        // Reasoning models can think for a while before the first token.
+        .read_timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let request = if anthropic {
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 64000,
+            "stream": true,
+            "system": SYSTEM_PROMPT,
+            "messages": messages.iter().map(|m| json!({ "role": m.role, "content": m.content })).collect::<Vec<_>>(),
+        });
+        if let Some(e) = effort {
+            body["output_config"] = json!({ "effort": e });
+        }
+        let mut req = client.post(&url).header("x-api-key", key).header("anthropic-version", "2023-06-01");
+        if CLAUDE_FALLBACK_MODELS.contains(&model) {
+            body["fallbacks"] = json!("default");
+            req = req.header("anthropic-beta", "server-side-fallback-2026-07-01");
+        }
+        req.json(&body)
+    } else {
+        let mut all = vec![json!({ "role": "system", "content": SYSTEM_PROMPT })];
+        all.extend(messages.iter().map(|m| json!({ "role": m.role, "content": m.content })));
+        let mut body = json!({ "model": model, "stream": true, "messages": all });
+        if let Some(e) = effort {
+            if config.provider == "openrouter" {
+                body["reasoning"] = json!({ "effort": e });
+            } else {
+                body["reasoning_effort"] = json!(e);
+            }
+        }
+        let mut req = client.post(&url).bearer_auth(key);
+        if config.provider == "openrouter" {
+            req = req.header("X-Title", "Notch");
+        }
+        req.json(&body)
+    };
+
+    let mut res = request.send().await.map_err(|e| format!("No connection: {}", short(&e.to_string())))?;
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        let text = res.text().await.unwrap_or_default();
+        return Err(http_error(status, &text));
+    }
+
+    // Read SSE line by line; a chunk can end mid-line.
+    let mut buffer = String::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| format!("Connection lost: {}", short(&e.to_string())))? {
+        if cancelled() {
+            return Ok(());
+        }
+        buffer.push_str(&String::from_utf8_lossy(&chunk));
+        while let Some(pos) = buffer.find('\n') {
+            let line: String = buffer.drain(..=pos).collect();
+            let Some(data) = line.trim().strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data == "[DONE]" {
+                return Ok(());
+            }
+            let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
+            if let Some(err) = event.get("error") {
+                return Err(err["message"].as_str().unwrap_or("Error from provider").to_string());
+            }
+            let text = if anthropic {
+                (event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta")
+                    .then(|| event["delta"]["text"].as_str())
+                    .flatten()
+            } else {
+                event["choices"][0]["delta"]["content"].as_str()
+            };
+            if let Some(t) = text.filter(|t| !t.is_empty()) {
+                on_delta(t);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn http_error(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().or(v["message"].as_str()).map(str::to_string))
+        .unwrap_or_else(|| body.chars().take(140).collect());
+    match status {
+        401 | 403 => format!("Key rejected ({status}) – {}", short(&detail)),
+        404 => format!("Not found (404) – check base URL or model. {}", short(&detail)),
+        429 => "Rate limit reached (429) – wait a moment".into(),
+        _ => format!("Error {status}: {}", short(&detail)),
+    }
+}
+
+fn short(s: &str) -> String {
+    let s = s.trim();
+    if s.chars().count() > 160 { format!("{}…", s.chars().take(160).collect::<String>()) } else { s.to_string() }
+}

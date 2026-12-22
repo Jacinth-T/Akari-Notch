@@ -1,11 +1,5 @@
-node_modules
-dist
-src-tauri/target
-src-tauri/gen
+target/
 *.local
-*.tsbuildinfo
-
-# Launch-video workspace (frames, renders, intermediates)
+*.log
 brag-output/
-
 release-out/

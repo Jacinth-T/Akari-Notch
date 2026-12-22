@@ -1,0 +1,680 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod app_ctx;
+mod app_types;
+mod audio_alarm;
+mod backend;
+mod gfx;
+mod platform;
+mod state;
+mod ui;
+mod views;
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Instant;
+
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_ALT,
+    MOD_CONTROL, MOD_NOREPEAT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, CS_DBLCLKS, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MSG,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
+    WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+use crate::app::App;
+use crate::app_ctx::{AppContext, AppEvent, WM_APP_EVENT, WM_APP_OPEN, WM_APP_TRAY};
+use crate::app_types::NotchStatus;
+use crate::backend::{apps, audio, clipboard, display, hit_test, media};
+use crate::gfx::device::{GfxDevice, LOGICAL_H, LOGICAL_W};
+use crate::platform::{autostart, drop_target, single_instance, tray};
+use crate::state::DesignMode;
+use crate::ui::CursorKind;
+
+const HOTKEY_ID: i32 = 1;
+const TIMER_ANIM: usize = 1;
+const TIMER_PERIODIC: usize = 2;
+
+struct WindowState {
+    app: App,
+    gfx: GfxDevice,
+    tray: tray::Tray,
+    rx: mpsc::Receiver<AppEvent>,
+    anim_running: bool,
+    last_frame_at: Instant,
+}
+
+thread_local! {
+    static WIN_STATE: RefCell<Option<WindowState>> = const { RefCell::new(None) };
+}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let dir = std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("Akari Notch"))
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let log_path = dir.join("crash.log");
+        let existing = std::fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        let line = format!("[{}] PANIC: {}\n", state::now_ms(), info);
+        if existing > 256 * 1024 {
+            let _ = std::fs::write(&log_path, line);
+        } else {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+    }));
+}
+
+fn dump_screenshots(dir: PathBuf) -> Result<(), String> {
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (tx, _rx) = mpsc::channel();
+    let ctx = AppContext::new(tx);
+    let mut app = App::new(ctx);
+    app.populate_showcase();
+
+    let mut gfx = GfxDevice::new_headless(1.0).map_err(|e| e.to_string())?;
+    let backdrop = Some([28u8, 36u8, 62u8]); // deep slate blue backdrop matching docs screenshots
+
+    let shots: &[(&str, NotchStatus, &str, DesignMode)] = &[
+        ("closed", NotchStatus::Closed, "overview", DesignMode::Classic),
+        ("overview", NotchStatus::Open, "overview", DesignMode::Classic),
+        ("media", NotchStatus::Open, "media", DesignMode::Classic),
+        ("timer", NotchStatus::Open, "timer", DesignMode::Classic),
+        ("todos", NotchStatus::Open, "todos", DesignMode::Classic),
+        ("notes", NotchStatus::Open, "notes", DesignMode::Classic),
+        ("clipboard", NotchStatus::Open, "clipboard", DesignMode::Classic),
+        ("shelf", NotchStatus::Open, "shelf", DesignMode::Classic),
+        ("ask", NotchStatus::Open, "ask", DesignMode::Classic),
+        ("convert", NotchStatus::Open, "convert", DesignMode::Classic),
+        ("trading", NotchStatus::Open, "trading", DesignMode::Classic),
+        ("usage", NotchStatus::Open, "usage", DesignMode::Classic),
+        ("weather", NotchStatus::Open, "weather", DesignMode::Classic),
+        ("system", NotchStatus::Open, "system", DesignMode::Classic),
+        ("discord", NotchStatus::Open, "discord", DesignMode::Classic),
+        ("vault", NotchStatus::Open, "vault", DesignMode::Classic),
+        ("apps", NotchStatus::Open, "apps", DesignMode::Classic),
+        ("launchpad", NotchStatus::Open, "launchpad", DesignMode::Classic),
+        ("settings", NotchStatus::Open, "settings", DesignMode::Classic),
+        ("techno", NotchStatus::Open, "overview", DesignMode::Techno),
+    ];
+
+    let mut app_idle = App::new(AppContext::new(mpsc::channel().0));
+    app_idle.showcase_mode = true;
+    app_idle.persisted.settings.units.clock = crate::state::ClockFormat::H24;
+    app_idle.status = NotchStatus::Closed;
+    app_idle.update_shape_targets(true);
+    {
+        let out = dir.join("closed_idle.png");
+        let mut ui = std::mem::take(&mut app_idle.ui);
+        let res = gfx.render_to_png(LOGICAL_W, LOGICAL_H, backdrop, &out, |canvas| {
+            views::draw_notch(canvas, &mut ui, &mut app_idle);
+        });
+        app_idle.ui = ui;
+        res?;
+    }
+
+    for &(name, status, tab, design) in shots {
+        app.status = status;
+        app.active_tab = tab.into();
+        app.persisted.settings.design = design;
+        app.update_shape_targets(true);
+        app.ui.pills.clear();
+        app.ui.switches.clear();
+        app.ui.anim_time = 1.25;
+        let out = dir.join(format!("{name}.png"));
+        let mut ui = std::mem::take(&mut app.ui);
+        let res = gfx.render_to_png(LOGICAL_W, LOGICAL_H, backdrop, &out, |canvas| {
+            views::draw_notch(canvas, &mut ui, &mut app);
+        });
+        app.ui = ui;
+        res?;
+        println!("Saved {}", out.display());
+    }
+    Ok(())
+}
+
+fn main() {
+    install_panic_hook();
+
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--fps-unlock") {
+        let sid = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("");
+        std::process::exit(backend::fps::elevated_unlock(sid));
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--dump-screenshots") {
+        let out_dir = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("screenshots"));
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        let code = match dump_screenshots(out_dir) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("dump-screenshots failed: {e}");
+                1
+            }
+        };
+        unsafe { OleUninitialize(); }
+        std::process::exit(code);
+    }
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = OleInitialize(None);
+    }
+
+    let Some(_instance_guard) = single_instance::SingleInstanceGuard::acquire() else {
+        unsafe { OleUninitialize(); }
+        return;
+    };
+
+    let (tx, rx) = mpsc::channel::<AppEvent>();
+    let ctx = AppContext::new(tx);
+
+    let hwnd = unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let class_name = w!("AkariNotchWindow");
+        let wc = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let ex_style = WS_EX_TOOLWINDOW
+            | WS_EX_TOPMOST
+            | WS_EX_NOACTIVATE
+            | WS_EX_LAYERED
+            | WS_EX_NOREDIRECTIONBITMAP;
+        CreateWindowExW(
+            ex_style,
+            class_name,
+            w!("Akari Notch"),
+            WS_POPUP,
+            0,
+            0,
+            LOGICAL_W as i32,
+            LOGICAL_H as i32,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("create notch window")
+    };
+
+    ctx.set_hwnd(hwnd);
+
+    // Load App and apply saved monitor/display config BEFORE sizing/initializing Direct2D,
+    // so dual-monitor DPI differences (e.g. 125% primary + 100% secondary) never stick.
+    let mut app = App::new(ctx.clone());
+    app.sync_display_config();
+    display::place_hwnd(hwnd, &ctx.display);
+    let scale = display::monitor_scale_for_hwnd(hwnd);
+    let gfx = GfxDevice::new_for_window(hwnd, scale).expect("init Direct2D/DirectComposition");
+    let tray = tray::Tray::install(hwnd);
+    drop_target::register(hwnd, ctx.clone());
+
+    unsafe {
+        let _ = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_ID,
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            VK_SPACE.0 as u32,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+        let _ = SetTimer(Some(hwnd), TIMER_PERIODIC, 100, None);
+    }
+
+    app.startup_sync();
+    autostart::enable_once(&ctx.app_data_dir);
+
+    let mut tray_mut = tray;
+    tray_mut.set_focus_checked(app.persisted.focus_mode);
+
+    WIN_STATE.with(|cell| {
+        *cell.borrow_mut() = Some(WindowState {
+            app,
+            gfx,
+            tray: tray_mut,
+            rx,
+            anim_running: false,
+            last_frame_at: Instant::now(),
+        });
+    });
+
+    // Spawn background monitor threads
+    hit_test::spawn(ctx.clone());
+    display::spawn(ctx.clone());
+    media::spawn(ctx.clone());
+    clipboard::spawn(ctx.clone());
+    audio::spawn(ctx.clone());
+    apps::spawn(ctx.clone());
+
+    // Initial frame
+    render_and_schedule(hwnd, 0.0, true);
+
+    // Win32 message loop
+    unsafe {
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    WIN_STATE.with(|cell| {
+        if let Some(mut st) = cell.borrow_mut().take() {
+            st.app.flush_pending_saves();
+        }
+    });
+    drop_target::unregister(hwnd);
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+        OleUninitialize();
+    }
+}
+
+fn render_and_schedule(hwnd: HWND, dt: f32, vsync: bool) {
+    let mut should_quit = false;
+    WIN_STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else { return };
+        let Some(st) = borrow.as_mut() else { return };
+
+        // Self-heal if monitor DPI ever drifted from the swapchain scale.
+        let actual_scale = display::monitor_scale_for_hwnd(hwnd);
+        if (st.gfx.scale - actual_scale).abs() > 0.001 {
+            let _ = st.gfx.set_scale(actual_scale);
+            display::place_hwnd(hwnd, &st.app.ctx.display);
+            st.app.needs_render = true;
+        }
+
+        let anim = st.app.tick(dt);
+        st.tray.set_focus_checked(st.app.persisted.focus_mode);
+        if st.app.quit_requested {
+            should_quit = true;
+            return;
+        }
+        if st.app.needs_render || anim {
+            st.app.needs_render = false;
+            let mut ui = std::mem::take(&mut st.app.ui);
+            let _ = st.gfx.render(vsync, |canvas| {
+                views::draw_notch(canvas, &mut ui, &mut st.app);
+            });
+            st.app.ui = ui;
+            st.app.sync_hit_test();
+        }
+        if anim && !st.anim_running {
+            st.anim_running = true;
+            st.last_frame_at = Instant::now();
+            unsafe {
+                let _ = SetTimer(Some(hwnd), TIMER_ANIM, 16, None);
+            }
+        } else if !anim && st.anim_running {
+            st.anim_running = false;
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+            }
+        }
+    });
+    if should_quit {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn drain_events(hwnd: HWND) {
+    let mut evs = Vec::new();
+    WIN_STATE.with(|cell| {
+        if let Ok(borrow) = cell.try_borrow() {
+            if let Some(st) = borrow.as_ref() {
+                while let Ok(ev) = st.rx.try_recv() {
+                    evs.push(ev);
+                }
+            }
+        }
+    });
+    if evs.is_empty() {
+        return;
+    }
+    WIN_STATE.with(|cell| {
+        if let Ok(mut borrow) = cell.try_borrow_mut() {
+            if let Some(st) = borrow.as_mut() {
+                for ev in evs {
+                    st.app.on_event(ev);
+                }
+            }
+        }
+    });
+    render_and_schedule(hwnd, 0.0, false);
+}
+
+fn dip_xy(lparam: LPARAM, scale: f32) -> (f32, f32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as f32 / scale;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / scale;
+    (x, y)
+}
+
+fn key_down(vk: i32) -> bool {
+    unsafe { GetKeyState(vk) as u16 & 0x8000 != 0 }
+}
+
+fn current_scale(hwnd: HWND) -> f32 {
+    WIN_STATE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|b| b.as_ref().map(|s| s.gfx.scale))
+            .unwrap_or_else(|| display::monitor_scale_for_hwnd(hwnd))
+    })
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_APP_EVENT => {
+            drain_events(hwnd);
+            LRESULT(0)
+        }
+        WM_APP_OPEN => {
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.on_event(AppEvent::Open(None));
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_APP_TRAY => {
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let ctx = st.app.ctx.clone();
+                        st.tray.handle_message(lparam, &ctx);
+                    }
+                }
+            });
+            drain_events(hwnd);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if wparam.0 as i32 == HOTKEY_ID {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.on_event(AppEvent::Shortcut);
+                        }
+                    }
+                });
+                render_and_schedule(hwnd, 0.0, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_pointer_move(x, y);
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            let mut need_capture = false;
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_pointer_down(x, y);
+                        need_capture = st.app.needs_mouse_capture();
+                    }
+                }
+            });
+            if need_capture {
+                SetCapture(hwnd);
+            }
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_pointer_up(x, y);
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if lparam.0 != hwnd.0 as isize {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.cancel_active_drags();
+                        }
+                    }
+                });
+                render_and_schedule(hwnd, 0.0, false);
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_right_click(x, y);
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut pt = windows::Win32::Foundation::POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+            let s = current_scale(hwnd);
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_wheel(pt.x as f32 / s, pt.y as f32 / s, delta, 0.0);
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_MOUSEHWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut pt = windows::Win32::Foundation::POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+            let s = current_scale(hwnd);
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_wheel(pt.x as f32 / s, pt.y as f32 / s, 0.0, delta);
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let ctrl = key_down(VK_CONTROL.0 as i32);
+            let shift = key_down(VK_SHIFT.0 as i32);
+            let alt = key_down(VK_MENU.0 as i32);
+            let vk = wparam.0 as u32;
+            let is_sys = msg == WM_SYSKEYDOWN;
+            let handled_sys = is_sys && alt && (vk == 0x25 || vk == 0x27); // Alt+Left/Right
+            if is_sys && !handled_sys {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.app.handle_key(vk, ctrl, shift, alt);
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.handle_char(ch);
+                        }
+                    }
+                });
+                render_and_schedule(hwnd, 0.0, false);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.on_deactivate();
+                        }
+                    }
+                });
+                render_and_schedule(hwnd, 0.0, false);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let dpi = (wparam.0 & 0xFFFF) as f32;
+            let scale = (dpi / 96.0).max(0.5);
+            let suggested = if lparam.0 != 0 {
+                Some(*(lparam.0 as *const windows::Win32::Foundation::RECT))
+            } else {
+                None
+            };
+            WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        let _ = st.gfx.set_scale(scale);
+                        if let Some(sr) = suggested {
+                            let w = (LOGICAL_W * scale).round() as i32;
+                            let h = (LOGICAL_H * scale).round() as i32;
+                            let _ = SetWindowPos(
+                                hwnd,
+                                Some(HWND_TOPMOST),
+                                sr.left,
+                                sr.top,
+                                w,
+                                h,
+                                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                            );
+                        }
+                        display::place_hwnd(hwnd, &st.app.ctx.display);
+                        st.app.needs_render = true;
+                    }
+                }
+            });
+            render_and_schedule(hwnd, 0.0, false);
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let kind = WIN_STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|b| b.as_ref().map(|s| s.app.last_cursor))
+                    .unwrap_or(CursorKind::Default)
+            });
+            let cur_id = match kind {
+                CursorKind::Default => IDC_ARROW,
+                CursorKind::Pointer => IDC_HAND,
+                CursorKind::IBeam => IDC_IBEAM,
+                CursorKind::Grab | CursorKind::Grabbing => IDC_SIZEALL,
+            };
+            if let Ok(c) = LoadCursorW(None, cur_id) {
+                SetCursor(Some(c));
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_TIMER => {
+            let id = wparam.0;
+            if id == TIMER_ANIM {
+                let dt = WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            let now = Instant::now();
+                            let dt = now.duration_since(st.last_frame_at).as_secs_f32().clamp(0.001, 0.05);
+                            st.last_frame_at = now;
+                            return dt;
+                        }
+                    }
+                    0.016
+                });
+                render_and_schedule(hwnd, dt, true);
+            } else if id == TIMER_PERIODIC {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.periodic_tick();
+                        }
+                    }
+                });
+                render_and_schedule(hwnd, 0.0, false);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+            let _ = KillTimer(Some(hwnd), TIMER_PERIODIC);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
