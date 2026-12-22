@@ -94,6 +94,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     let pinned = app.persisted.apps_pinned.clone();
     let mut visible_ids = Vec::new();
 
+    ui.push_clip(list_r);
     canvas.with_clip(list_r, |c| {
         for (title, rows) in &sections {
             if let Some(t) = title {
@@ -105,9 +106,9 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             for item in rows {
                 let idx = global_idx;
                 global_idx += 1;
-                visible_ids.push(item.id.clone());
                 let rr = Rect::new(list_r.x, y, list_r.w, 32.0);
                 if y + 32.0 >= list_r.y && y <= list_r.bottom() {
+                    visible_ids.push(item.id.clone());
                     let is_sel = idx == selected_idx;
                     let is_pin = pinned.contains(&item.id);
                     if is_sel {
@@ -119,7 +120,19 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                 y += ITEM_HEIGHT;
             }
         }
+        // Subtle bottom fade when more rows lie below so the last icon isn't harshly sliced above the dock.
+        if app.apps.scroll_y < max_scroll - 0.5 {
+            let fade_h = 18.0_f32.min(list_r.h);
+            let fade_r = Rect::new(list_r.x, list_r.bottom() - fade_h, list_r.w, fade_h);
+            c.fill_linear_gradient_rect(
+                fade_r,
+                true,
+                &[(0.0, theme::NOTCH.with_alpha(0.0)), (1.0, theme::NOTCH)],
+                0.0,
+            );
+        }
     });
+    ui.pop_clip();
     app.ensure_app_icons(&visible_ids);
 }
 

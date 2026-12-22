@@ -171,6 +171,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     app.trading.scroll_y = app.trading.scroll_y.clamp(0.0, max_scroll);
     ui.scroll_area("trading-pos", list_r, max_scroll, false);
 
+    ui.push_clip(list_r);
     canvas.with_clip(list_r, |c| {
         for (i, p) in data.positions.iter().enumerate() {
             let ry = list_r.y + i as f32 * row_h - app.trading.scroll_y;
@@ -207,4 +208,5 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             }
         }
     });
+    ui.pop_clip();
 }

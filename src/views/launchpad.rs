@@ -80,6 +80,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
 
     let dragged_id = app.launchpad.drag.as_ref().filter(|d| d.active).map(|d| d.id.clone());
 
+    ui.push_clip(content_r);
     canvas.with_clip(content_r, |c| {
         for (i, entry) in displayed.iter().enumerate() {
             let col = i % GRID_COLS;
@@ -112,6 +113,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             });
         }
     });
+    ui.pop_clip();
 }
 
 fn draw_tile_content(canvas: &mut Canvas<'_>, entry: &LaunchpadEntry, tr: Rect, unavailable: bool, hovered: bool, design: crate::state::DesignMode) {
@@ -245,32 +247,24 @@ fn draw_entry_form(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rec
 pub fn draw_suggestions_portal(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, body: Rect) {
     let q = app.launchpad.f_title.text.trim().to_string();
     if q.is_empty() { return; }
-    let mut scored: Vec<_> = app
-        .merged_apps()
-        .into_iter()
-        .filter_map(|a| {
-            let s = score_app(&a.name, &q);
-            (s > 0).then_some((a, s))
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
-    scored.truncate(5);
+    let scored = rank_app_suggestions(app.merged_apps(), &q);
     if scored.is_empty() { return; }
 
     let design = app.persisted.settings.design;
     let row_h = 30.0;
     let h = scored.len() as f32 * row_h + 8.0;
+    let notice_off = if app.launchpad.notice.as_ref().is_some_and(|(_, u)| *u > Instant::now()) { 28.0 } else { 0.0 };
     let x = body.x + 16.0 + 72.0;
     let w = (body.w - 32.0 - 72.0).max(120.0);
-    let y = body.y + 36.0 + 4.0 + 28.0 + 28.0 + 4.0;
+    let y = body.y + 36.0 + 4.0 + notice_off + 28.0 + 28.0 + 4.0;
     let r = Rect::new(x, y, w, h);
 
     canvas.draw_rrect_shadow(r, 10.0, 10.0, 14.0, Color::rgba(0, 0, 0, 0.6));
     canvas.fill_rrect(r, 10.0, theme::ELEVATED);
     canvas.stroke_rrect(r, 10.0, 1.0, theme::SEPARATOR);
 
-    let ids: Vec<String> = scored.iter().map(|(a, _)| a.id.clone()).collect();
-    for (i, (item, _)) in scored.iter().enumerate() {
+    let ids: Vec<String> = scored.iter().map(|a| a.id.clone()).collect();
+    for (i, item) in scored.iter().enumerate() {
         let rr = Rect::new(r.x + 4.0, r.y + 4.0 + i as f32 * row_h, r.w - 8.0, row_h);
         let id = format!("lp:sug:{i}");
         let hovered = ui.is_hovered(&id);
@@ -287,4 +281,82 @@ pub fn draw_suggestions_portal(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &
         ui.click_layer(id, rr, Action::LpFormPickSuggestion(i), 3);
     }
     app.ensure_app_icons(&ids);
+}
+
+pub fn rank_app_suggestions(apps: Vec<crate::app_types::MergedApp>, query: &str) -> Vec<crate::app_types::MergedApp> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut scored: Vec<_> = apps
+        .into_iter()
+        .filter_map(|a| {
+            let s = score_app(&a.name, q);
+            (s > 0).then_some((a, s))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
+    scored.truncate(5);
+    scored.into_iter().map(|(a, _)| a).collect()
+}
+
+pub fn move_id_to_index(ids: &mut Vec<String>, drag_id: &str, target_idx: usize) -> bool {
+    let Some(from) = ids.iter().position(|id| id == drag_id) else {
+        return false;
+    };
+    let to = target_idx.min(ids.len().saturating_sub(1));
+    if from == to {
+        return false;
+    }
+    let item = ids.remove(from);
+    ids.insert(to, item);
+    true
+}
+
+pub fn grid_slot_at(content_r: Rect, scroll_y: f32, count: usize, x: f32, y: f32) -> Option<usize> {
+    if count == 0 || !content_r.contains(x, y) {
+        return None;
+    }
+    let gap_x = 10.0;
+    let gap_y = 12.0;
+    let tile_w = (content_r.w - gap_x * (GRID_COLS - 1) as f32) / GRID_COLS as f32;
+    let tile_h = 104.0;
+    let col = (((x - content_r.x) / (tile_w + gap_x)).floor() as isize).clamp(0, (GRID_COLS - 1) as isize) as usize;
+    let row = (((y - (content_r.y + 4.0) + scroll_y) / (tile_h + gap_y)).floor() as isize).max(0) as usize;
+    Some((row * GRID_COLS + col).min(count - 1))
+}
+
+#[cfg(test)]
+mod batch2_lp_tests {
+    use super::{move_id_to_index, rank_app_suggestions};
+    use crate::app_types::MergedApp;
+
+    fn mk(id: &str, name: &str) -> MergedApp {
+        MergedApp {
+            id: id.into(),
+            name: name.into(),
+            target_path: String::new(),
+            lnk_path: String::new(),
+            kind: "exe".into(),
+            is_added: false,
+            available: true,
+        }
+    }
+
+    #[test]
+    fn suggestions_trim_and_tiebreak_alphabetically() {
+        let apps = vec![mk("2", "Code Beta"), mk("1", "Code Alpha")];
+        let ranked = rank_app_suggestions(apps, "  code  ");
+        assert_eq!(ranked.first().map(|a| a.id.as_str()), Some("1"));
+    }
+
+    #[test]
+    fn launchpad_reorder_moves_draft_ids_deterministically() {
+        let mut ids = vec!["a".into(), "b".into(), "c".into()];
+        assert!(move_id_to_index(&mut ids, "a", 1));
+        assert_eq!(ids, vec!["b", "a", "c"]);
+        // Re-evaluating at same slot 1 must be a no-op (no ping-pong!).
+        assert!(!move_id_to_index(&mut ids, "a", 1));
+        assert_eq!(ids, vec!["b", "a", "c"]);
+    }
 }

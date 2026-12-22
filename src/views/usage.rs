@@ -118,7 +118,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                             c.fill_rrect(Rect::new(bar_r.x, bar_r.y, (bar_r.w * used / 100.0).max(5.0), 5.0), 2.5, theme::usage_color(used));
                         }
                         if let Some(ra) = w.resets_at {
-                            c.draw_text(&format::format_in(ra as i64 - now), Rect::new(inner.x, y + 25.0, inner.w * 0.55, 14.0), theme::caption(design).tabular(), theme::LABEL_3, Align::Left, VAlign::Middle);
+                            c.draw_text(&format::format_in(ra as i64 - now), Rect::new(inner.x, y + 25.0, inner.w * 0.5, 14.0), theme::caption(design).tabular(), theme::LABEL_3, Align::Left, VAlign::Middle);
                         }
                         let left_col = if used >= 95.0 { theme::RED } else { theme::LABEL_3 };
                         c.draw_text(&format!("{} % left", (100.0 - used).round() as i32), Rect::new(inner.x + inner.w * 0.5, y + 25.0, inner.w * 0.5, 14.0), theme::caption(design).tabular(), left_col, Align::Right, VAlign::Middle);

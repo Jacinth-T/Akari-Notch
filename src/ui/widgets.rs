@@ -514,7 +514,7 @@ pub fn draw_select_popup(
     let rect = Rect::new(popup.anchor.x, y, popup.anchor.w, h);
 
     // Click-outside catcher beneath menu
-    ui.click_layer("popup-backdrop", Rect::new(0.0, 0.0, canvas.w, canvas.h), Action::ClosePopup, 2);
+    ui.click_layer_cursor("popup-backdrop", Rect::new(0.0, 0.0, canvas.w, canvas.h), Action::ClosePopup, crate::ui::CursorKind::Default, 2);
 
     canvas.draw_rrect_shadow(rect, 10.0, 10.0, 14.0, Color::rgba(0, 0, 0, 0.6));
     canvas.fill_rrect(rect, 10.0, theme::ELEVATED);
@@ -524,6 +524,7 @@ pub fn draw_select_popup(
     let max_scroll = (popup.options.len() as f32 * row_h - inner.h).max(0.0);
     ui.scroll_area("select-popup", rect, max_scroll, false);
 
+    ui.push_clip(inner);
     canvas.with_clip(inner, |c| {
         for (i, opt) in popup.options.iter().enumerate() {
             let ry = inner.y + i as f32 * row_h - popup.scroll;
@@ -553,6 +554,7 @@ pub fn draw_select_popup(
             ui.click_layer(item_id, rr, opt.action.clone(), 3);
         }
     });
+    ui.pop_clip();
 }
 
 /// Floating context menu (Launchpad right-click).
@@ -576,7 +578,7 @@ pub fn draw_context_menu(
     let max_y = (bounds.bottom() - h - 8.0).max(min_y);
     let rect = Rect::new(menu.x.clamp(min_x, max_x), menu.y.clamp(min_y, max_y), w, h);
 
-    ui.click_layer("ctx-backdrop", Rect::new(0.0, 0.0, canvas.w, canvas.h), Action::ClosePopup, 2);
+    ui.click_layer_cursor("ctx-backdrop", Rect::new(0.0, 0.0, canvas.w, canvas.h), Action::ClosePopup, crate::ui::CursorKind::Default, 2);
 
     canvas.draw_rrect_shadow(rect, 10.0, 10.0, 14.0, Color::rgba(0, 0, 0, 0.6));
     canvas.fill_rrect(rect, 10.0, theme::ELEVATED);

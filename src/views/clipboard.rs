@@ -68,6 +68,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
         let now = now_ms();
         let copied_hit = app.clipboard.copied_id.filter(|(_, u)| *u > Instant::now()).map(|(id, _)| id);
 
+        ui.push_clip(scroller_r);
         canvas.with_clip(scroller_r, |c| {
             for (idx, item) in filtered.iter().enumerate() {
                 let cx = rect.x + 16.0 + idx as f32 * (card_w + gap) - app.clipboard.scroll_x;
@@ -194,6 +195,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                 }
             }
         });
+        ui.pop_clip();
     }
 
     // Expanded image preview pane below card row

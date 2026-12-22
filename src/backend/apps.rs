@@ -462,11 +462,17 @@ pub async fn launch_target_admin(
     res
 }
 
-/// Validates whether a typed Launchpad target path points to an existing `.exe` or `.lnk` file.
+/// Validates whether a typed Launchpad target is an http(s) URL or an existing `.exe` / `.lnk` file.
 pub fn check_launchpad_target(path: String) -> bool {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return false;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        return !rest.is_empty() && !rest.starts_with('/') && !rest.starts_with('?');
     }
     let p = Path::new(trimmed);
     if !p.is_file() {
@@ -1284,5 +1290,13 @@ mod tests {
         assert!(should_skip_name("Readme.txt"));
         assert!(should_skip_name("Help and Support"));
         assert!(should_skip_name("Documentation"));
+    }
+
+    #[test]
+    fn batch2_launchpad_target_accepts_http_urls() {
+        assert!(check_launchpad_target("https://example.com".into()));
+        assert!(check_launchpad_target("http://localhost:3000/app".into()));
+        assert!(!check_launchpad_target("https://".into()));
+        assert!(!check_launchpad_target("".into()));
     }
 }

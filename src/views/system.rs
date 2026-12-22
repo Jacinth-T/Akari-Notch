@@ -90,7 +90,7 @@ fn draw_sparkline(canvas: &Canvas<'_>, rect: Rect, values: &[f32], max_v: f32, c
     let base_y = rect.bottom() - 1.0;
     canvas.draw_line(rect.x, base_y, rect.right(), base_y, 1.0, theme::SEPARATOR);
     if values.len() < 2 { return; }
-    let step = rect.w / (HISTORY - 2) as f32;
+    let step = rect.w / (HISTORY - 1) as f32;
     let offset = HISTORY.saturating_sub(values.len());
     let mut seg: Vec<(f32, f32)> = Vec::new();
     for (i, &v) in values.iter().enumerate() {

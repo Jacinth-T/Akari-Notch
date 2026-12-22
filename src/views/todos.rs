@@ -65,6 +65,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     app.todos.scroll = app.todos.scroll.clamp(0.0, max_scroll);
     ui.scroll_area("todos", list_r, max_scroll, false);
 
+    ui.push_clip(list_r);
     canvas.with_clip(list_r, |c| {
         for (pos, idx) in indices.iter().enumerate() {
             let ry = list_r.y + pos as f32 * row_h - app.todos.scroll;
@@ -113,4 +114,5 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             }
         }
     });
+    ui.pop_clip();
 }

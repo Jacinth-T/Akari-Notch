@@ -31,6 +31,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
         let er = Rect::new(body.x + 2.0, form_r.y - 24.0, body.w - 4.0, 18.0);
         let st = theme::caption(design);
         let (ew, _) = canvas.measure_text(&err, st, er.w - 56.0);
+        let ew = ew.min((er.w - 58.0).max(20.0));
         canvas.draw_text(&err, Rect::new(er.x, er.y, ew + 2.0, er.h), st, theme::ORANGE, Align::Left, VAlign::Middle);
         let link_r = Rect::new(er.x + ew + 6.0, er.y, 52.0, er.h);
         canvas.draw_text_underline("Settings", link_r, st, if ui.is_hovered("ask:err-set") { theme::LABEL } else { theme::ORANGE }, Align::Left, VAlign::Middle);
@@ -97,6 +98,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
         ui.scroll_area("ask-list", list_r, max_scroll, false);
 
         let copied_idx = app.ask.copied_msg.filter(|(_, u)| *u > Instant::now()).map(|(i, _)| i);
+        ui.push_clip(list_r);
         canvas.with_clip(list_r, |c| {
             let mut y = list_r.y - app.ask.scroll_y;
             for (i, msg) in app.ask.messages.iter().enumerate() {
@@ -131,6 +133,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                 y += bh + 8.0;
             }
         });
+        ui.pop_clip();
     }
 
     // Input bar

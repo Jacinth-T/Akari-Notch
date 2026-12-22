@@ -136,6 +136,7 @@ pub fn draw_notch(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App) {
 
                 // View body
                 let view_r = Rect::new(open_r.x, hdr_r.bottom(), open_r.w, (open_r.h - hdr_r.h - DOCK_HEIGHT).max(0.0));
+                ui.push_clip(view_r);
                 c2.with_clip(view_r, |c3| {
                     match tab.id {
                         "overview" => overview::draw(c3, ui, app, view_r),
@@ -159,6 +160,7 @@ pub fn draw_notch(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App) {
                         _ => {}
                     }
                 });
+                ui.pop_clip();
 
                 // Dock (h = 48)
                 let dock_r = Rect::new(open_r.x, open_r.bottom() - DOCK_HEIGHT, open_r.w, DOCK_HEIGHT);

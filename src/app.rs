@@ -370,7 +370,7 @@ impl App {
 
         match self.active_tab.as_str() {
             "media" if self.media.mixer_open => {
-                let rows = self.media.mixer_apps.len().min(crate::views::now_playing::MIXER_MAX_ROWS);
+                let rows = mixer_panel_rows(self.media.mixer_apps.len(), self.media.system_vol.is_some());
                 if rows > 0 {
                     h = 212.0 + rows as f32 * crate::views::now_playing::MIXER_ROW + 14.0;
                 }
@@ -1909,12 +1909,7 @@ impl App {
             }
             Action::LpFormPickSuggestion(i) => {
                 let q = self.launchpad.f_title.text.clone();
-                let mut matches: Vec<_> = self
-                    .merged_apps()
-                    .into_iter()
-                    .filter(|a| score_app(&a.name, &q) > 0)
-                    .collect();
-                matches.sort_by_key(|a| -score_app(&a.name, &q));
+                let matches = crate::views::launchpad::rank_app_suggestions(self.merged_apps(), &q);
                 if let Some(a) = matches.get(i).cloned() {
                     self.launchpad.f_title.set(&a.name);
                     let path = if a.kind == "lnk" && !a.lnk_path.is_empty() {
@@ -2051,9 +2046,17 @@ impl App {
                         icon: None,
                     });
                 }
+                let anchor = self
+                    .ui
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|z| z.id == "st:mon")
+                    .map(|z| z.rect)
+                    .unwrap_or_else(|| Rect::new(400.0, 220.0, 160.0, 28.0));
                 self.select_popup = Some(SelectPopup {
                     id: "st:mon".into(),
-                    anchor: Rect::new(400.0, 220.0, 160.0, 28.0),
+                    anchor,
                     options: opts,
                     scroll: 0.0,
                 });
@@ -2189,9 +2192,17 @@ impl App {
                         icon: None,
                     })
                     .collect();
+                let anchor = self
+                    .ui
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|z| z.id == "st:asnd")
+                    .map(|z| z.rect)
+                    .unwrap_or_else(|| Rect::new(380.0, 220.0, 180.0, 28.0));
                 self.select_popup = Some(SelectPopup {
                     id: "st:alarm".into(),
-                    anchor: Rect::new(380.0, 220.0, 180.0, 28.0),
+                    anchor,
                     options: opts,
                     scroll: 0.0,
                 });
@@ -2480,14 +2491,21 @@ impl App {
         }
         let top = self.ui.hit_test_top(x, y).cloned();
 
-        // Dismiss open select/context popups when clicking outside them (layer < 2)
+        // Dismiss open select/context popups when clicking outside menu items (layer < 3)
         if (self.select_popup.is_some() || self.context_menu.is_some())
-            && top.as_ref().is_none_or(|z| z.layer < 2)
+            && top.as_ref().is_none_or(|z| z.layer < 3)
         {
             self.select_popup = None;
             self.context_menu = None;
             self.needs_render = true;
             return;
+        }
+        // Dismiss Launchpad suggestions dropdown when clicking outside suggestions/title
+        if self.launchpad.f_suggestions_open
+            && top.as_ref().is_none_or(|z| z.layer < 3 && z.id != "in:lp:title")
+        {
+            self.launchpad.f_suggestions_open = false;
+            self.needs_render = true;
         }
 
         let Some(zone) = top else {
@@ -2584,6 +2602,15 @@ impl App {
         if let Some(drag) = self.lp_drag_pending.take() {
             self.launchpad.drag = None;
             if drag.active {
+                let mut reordered = Vec::with_capacity(drag.draft_ids.len());
+                for id in drag.draft_ids {
+                    if let Some(e) = self.persisted.launchpad.iter().find(|x| x.id == id).cloned() {
+                        reordered.push(e);
+                    }
+                }
+                if reordered.len() == self.persisted.launchpad.len() {
+                    self.persisted.launchpad = reordered;
+                }
                 self.launchpad.just_dragged = true;
                 self.save_persisted();
                 self.schedule_leave_if_needed();
@@ -2623,7 +2650,14 @@ impl App {
     }
 
     pub fn handle_right_click(&mut self, x: f32, y: f32) {
+        let had_popup = self.select_popup.take().is_some() || self.context_menu.take().is_some();
+        if had_popup {
+            self.needs_render = true;
+        }
         let Some(zone) = self.ui.hit_test_top(x, y).cloned() else { return };
+        if zone.id == "popup-backdrop" || zone.id == "ctx-backdrop" {
+            return;
+        }
         match zone.kind {
             HitKind::LaunchpadTile(id) => {
                 let is_url = self
@@ -2689,11 +2723,16 @@ impl App {
         for z in self.ui.scrolls.iter().rev() {
             if z.rect.contains(x, y) && z.max_scroll > 0.0 {
                 let d = if z.horizontal {
-                    if step_x.abs() > 0.1 { -step_x } else { -step }
+                    if step_x.abs() > 0.1 { step_x } else { -step }
                 } else {
                     -step
                 };
                 match z.id.as_str() {
+                    "select-popup" => {
+                        if let Some(p) = self.select_popup.as_mut() {
+                            p.scroll = (p.scroll + d).clamp(0.0, z.max_scroll);
+                        }
+                    }
                     "todos" => self.todos.scroll = (self.todos.scroll + d).clamp(0.0, z.max_scroll),
                     "notes" => self.notes.buffer.scroll_y = (self.notes.buffer.scroll_y + d).clamp(0.0, z.max_scroll),
                     "clipboard" => self.clipboard.scroll_x = (self.clipboard.scroll_x + d).clamp(0.0, z.max_scroll),
@@ -3661,13 +3700,24 @@ impl App {
                 icon: None,
             })
             .collect();
+        let trig_id = if is_from { "un:from" } else { "un:to" };
+        let anchor = self
+            .ui
+            .hits
+            .iter()
+            .rev()
+            .find(|z| z.id == trig_id)
+            .map(|z| z.rect)
+            .unwrap_or_else(|| {
+                if is_from {
+                    Rect::new(150.0, 200.0, 140.0, 28.0)
+                } else {
+                    Rect::new(360.0, 200.0, 140.0, 28.0)
+                }
+            });
         self.select_popup = Some(SelectPopup {
             id: if is_from { "u:from" } else { "u:to" }.into(),
-            anchor: if is_from {
-                Rect::new(150.0, 200.0, 140.0, 28.0)
-            } else {
-                Rect::new(360.0, 200.0, 140.0, 28.0)
-            },
+            anchor,
             options: opts,
             scroll: 0.0,
         });
@@ -3843,29 +3893,28 @@ impl App {
     }
 
     fn reorder_launchpad_drag(&mut self, drag: &mut LpDragState) {
-        // Infer grid column/row swap based on pointer position relative to drag start tile
-        let cols = crate::views::launchpad::GRID_COLS as f32;
-        let _ = cols;
-        if let Some(target_zone) = self
+        let Some(grid) = self
             .ui
-            .hits
+            .scrolls
             .iter()
-            .find(|z| {
-                matches!(&z.kind, HitKind::LaunchpadTile(tid) if tid != &drag.id)
-                    && z.rect.contains(drag.cur_x, drag.cur_y)
-            })
-            .cloned()
-        {
-            if let HitKind::LaunchpadTile(target_id) = target_zone.kind {
-                let from = self.persisted.launchpad.iter().position(|e| e.id == drag.id);
-                let to = self.persisted.launchpad.iter().position(|e| e.id == target_id);
-                if let (Some(f), Some(t)) = (from, to) {
-                    if f != t {
-                        let item = self.persisted.launchpad.remove(f);
-                        self.persisted.launchpad.insert(t, item);
-                    }
-                }
-            }
+            .rev()
+            .find(|z| z.id == "lp-grid")
+            .map(|z| z.rect)
+        else {
+            return;
+        };
+        if let Some(target_idx) = crate::views::launchpad::grid_slot_at(
+            grid,
+            self.launchpad.scroll_y,
+            drag.draft_ids.len(),
+            drag.cur_x,
+            drag.cur_y,
+        ) {
+            let _ = crate::views::launchpad::move_id_to_index(
+                &mut drag.draft_ids,
+                &drag.id,
+                target_idx,
+            );
         }
     }
 
@@ -4614,8 +4663,26 @@ fn seek_seconds_from_slider(ratio: f32, duration: f64) -> f64 {
     }
 }
 
+fn mixer_panel_rows(app_count: usize, has_system_vol: bool) -> usize {
+    app_count
+        .saturating_add(usize::from(has_system_vol))
+        .min(crate::views::now_playing::MIXER_MAX_ROWS)
+}
+
 fn is_pure_ctrl(ctrl: bool, alt: bool) -> bool {
     ctrl && !alt
+}
+
+#[cfg(test)]
+mod batch2_app_tests {
+    use super::mixer_panel_rows;
+
+    #[test]
+    fn mixer_height_counts_system_row() {
+        assert_eq!(mixer_panel_rows(0, true), 1);
+        assert_eq!(mixer_panel_rows(2, true), 3);
+        assert_eq!(mixer_panel_rows(5, true), 5);
+    }
 }
 
 #[cfg(test)]

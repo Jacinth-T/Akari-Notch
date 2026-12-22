@@ -55,6 +55,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     app.settings_ui.scroll_y = app.settings_ui.scroll_y.clamp(0.0, max_scroll);
     ui.scroll_area("settings-pane", pane, max_scroll, false);
 
+    ui.push_clip(pane);
     canvas.with_clip(pane, |c| {
         let mut y = pane.y - app.settings_ui.scroll_y;
         match active_page.as_str() {
@@ -67,18 +68,73 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             _ => {}
         }
     });
+    ui.pop_clip();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_page_height_for(
+    page: &str,
+    is_hover: bool,
+    has_multi: bool,
+    has_off: bool,
+    extra_fps: bool,
+    show_off_note: bool,
+    tool_count: usize,
+    weather_searching: bool,
+    has_pin: bool,
+    show_hello: bool,
+    show_pin_opts: bool,
+    pin_step: bool,
+    is_custom_ai: bool,
+) -> f32 {
+    match page {
+        "general" => 16.0 + ((if is_hover { 4 } else { 3 }) as f32 * 40.0 + 8.0) + 12.0 + 16.0 + 134.0 + 24.0,
+        "display" => {
+            let win_h = 48.0 + if has_multi { 40.0 } else { 0.0 } + if has_off { 48.0 } else { 0.0 } + 48.0;
+            let game_h = if extra_fps { 96.0 } else { 48.0 };
+            let pres_h = if show_off_note { 144.0 } else { 96.0 };
+            18.0 + win_h + 16.0 + 18.0 + 96.0 + 16.0 + 18.0 + game_h + 16.0 + 18.0 + 48.0 + 16.0 + 18.0 + pres_h + 24.0
+        }
+        "tools" => 18.0 + tool_count as f32 * 36.0 + 24.0,
+        "options" => {
+            let wx_h = 128.0 + if weather_searching { 148.0 } else { 0.0 };
+            let vault_h = if !has_pin {
+                48.0
+            } else {
+                (if show_hello { 48.0 } else { 0.0 })
+                    + (if show_pin_opts { 136.0 } else { 0.0 })
+                    + 48.0
+                    + (if pin_step { 104.0 } else { 0.0 })
+            };
+            18.0 + 40.0 + 16.0 + 18.0 + wx_h + 16.0 + 18.0 + 128.0 + 16.0 + 18.0 + vault_h + 24.0
+        }
+        "ai" => 18.0 + (176.0 + if is_custom_ai { 48.0 } else { 0.0 }) + 16.0 + 18.0 + 240.0 + 12.0 + 28.0,
+        "accounts" => 18.0 + 168.0 + 16.0 + 18.0 + 176.0 + 12.0 + 28.0,
+        _ => 400.0,
+    }
 }
 
 fn measure_page_height(app: &App, page: &str) -> f32 {
-    match page {
-        "general" => 360.0,
-        "display" => 520.0,
-        "tools" => 40.0 + app.persisted.settings.tools.len() as f32 * 36.0 + 24.0,
-        "options" => 520.0 + if app.settings_ui.weather_searching { 140.0 } else { 0.0 } + if app.vault.settings_pin_step.is_some() { 110.0 } else { 0.0 },
-        "ai" => 500.0 + if app.persisted.settings.ask.provider == AskProvider::Custom { 46.0 } else { 0.0 },
-        "accounts" => 470.0,
-        _ => 400.0,
-    }
+    let s = &app.persisted.settings;
+    let d = &s.display;
+    let fps_err = app.system.fps_error.as_deref();
+    let presenting = app.is_presenting();
+    let st = app.vault.status.as_ref();
+    measure_page_height_for(
+        page,
+        s.open_mode == OpenMode::Hover,
+        app.settings_ui.monitors.len() > 1,
+        d.offset.abs() > 0.5,
+        matches!(fps_err, Some("no-admin" | "relogin")),
+        s.presentation.auto && app.system.privacy.screen && !presenting,
+        s.tools.len(),
+        app.settings_ui.weather_searching,
+        st.is_some_and(|v| v.has_pin),
+        app.vault.hello_supported,
+        st.is_some_and(|v| !v.hello),
+        app.vault.settings_pin_step.is_some(),
+        s.ask.provider == AskProvider::Custom,
+    )
 }
 
 fn draw_general(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, x: f32, y: &mut f32, w: f32, design: DesignMode) {
@@ -372,7 +428,7 @@ fn draw_options(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, x: f32
     let r3 = Rect::new(x, r2.bottom(), w, 40.0);
     widgets::draw_row_labels(canvas, r3, 140.0, "City", None, design);
     let city_lbl = s.weather.as_ref().map(|p| p.name.as_str()).unwrap_or("Detecting …");
-    let bw = widgets::measure_button(canvas, city_lbl, false, design);
+    let bw = widgets::measure_button(canvas, city_lbl, false, design).min((r3.w - 90.0).max(60.0));
     widgets::draw_button(canvas, ui, "st:city", Rect::new(r3.right() - 12.0 - bw, r3.cy() - 14.0, bw, 28.0), city_lbl, None, false, false, design, Action::SettingsWeatherToggleCity);
     if app.settings_ui.weather_searching {
         crate::views::weather::draw_place_search(canvas, ui, app, Rect::new(x + 8.0, r3.bottom() + 4.0, w - 16.0, 140.0), true, true);
@@ -590,7 +646,7 @@ fn draw_accounts(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, x: f3
         "ready" => "Connected",
         _ => "Error",
     };
-    widgets::draw_row_labels(canvas, r, 180.0, "Status", app.snapshots.discord.error.as_deref(), design);
+    widgets::draw_row_labels(canvas, r, 210.0, "Status", app.snapshots.discord.error.as_deref(), design);
     canvas.draw_text(status_lbl, Rect::new(r.right() - 210.0, r.y, 198.0, r.h), theme::caption(design), if app.snapshots.discord.status == "ready" { theme::GREEN } else { theme::LABEL_2 }, Align::Right, VAlign::Middle);
     ry += 40.0;
     canvas.fill_rect(Rect::new(x, ry, w, 1.0), theme::SEPARATOR);
@@ -660,4 +716,23 @@ fn draw_secret_row(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rec
 fn draw_keys_note(canvas: &mut Canvas<'_>, x: f32, y: f32, w: f32, design: DesignMode) {
     canvas.draw_icon(IconId::LockSimple, IconWeight::Bold, x + 17.5, y + 7.5, 11.0, theme::LABEL_4);
     canvas.draw_text("Keys are stored in Windows Credential Manager. Everything stays on this PC.", Rect::new(x + 28.0, y, w - 36.0, 16.0), theme::caption(design), theme::LABEL_4, Align::Left, VAlign::Middle);
+}
+
+#[cfg(test)]
+mod batch2_settings_tests {
+    use super::measure_page_height_for;
+
+    #[test]
+    fn settings_page_heights_fit_all_cards() {
+        assert_eq!(measure_page_height_for("general", true, false, false, false, false, 0, false, false, false, false, false, false), 370.0);
+        assert_eq!(measure_page_height_for("general", false, false, false, false, false, 0, false, false, false, false, false, false), 330.0);
+        assert_eq!(measure_page_height_for("display", false, false, false, false, false, 0, false, false, false, false, false, false), 562.0);
+        assert_eq!(measure_page_height_for("display", false, true, true, true, true, 0, false, false, false, false, false, false), 746.0);
+        assert_eq!(measure_page_height_for("tools", false, false, false, false, false, 10, false, false, false, false, false, false), 402.0);
+        assert_eq!(measure_page_height_for("options", false, false, false, false, false, 0, false, true, false, true, false, false), 624.0);
+        assert_eq!(measure_page_height_for("options", false, false, false, false, false, 0, true, true, true, true, true, false), 924.0);
+        assert_eq!(measure_page_height_for("ai", false, false, false, false, false, 0, false, false, false, false, false, false), 508.0);
+        assert_eq!(measure_page_height_for("ai", false, false, false, false, false, 0, false, false, false, false, false, true), 556.0);
+        assert_eq!(measure_page_height_for("accounts", false, false, false, false, false, 0, false, false, false, false, false, false), 436.0);
+    }
 }

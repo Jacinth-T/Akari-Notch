@@ -231,6 +231,7 @@ pub struct ScrollZone {
 pub struct UiFrame {
     pub hits: Vec<HitZone>,
     pub scrolls: Vec<ScrollZone>,
+    clip_stack: Vec<Rect>,
     pub hovered_id: Option<String>,
     pub pressed_id: Option<String>,
     pub focused_input: Option<String>,
@@ -247,6 +248,7 @@ impl Default for UiFrame {
         Self {
             hits: Vec::new(),
             scrolls: Vec::new(),
+            clip_stack: Vec::new(),
             hovered_id: None,
             pressed_id: None,
             focused_input: None,
@@ -264,13 +266,42 @@ impl UiFrame {
     pub fn begin_frame(&mut self) {
         self.hits.clear();
         self.scrolls.clear();
+        self.clip_stack.clear();
     }
 
-    pub fn push_hit(&mut self, zone: HitZone) {
+    pub fn push_clip(&mut self, r: Rect) {
+        let eff = if let Some(prev) = self.clip_stack.last().copied() {
+            intersect_rect(prev, r)
+        } else {
+            r
+        };
+        self.clip_stack.push(eff);
+    }
+
+    pub fn pop_clip(&mut self) {
+        let _ = self.clip_stack.pop();
+    }
+
+    fn clip_hit(&self, r: Rect) -> Option<Rect> {
+        let Some(clip) = self.clip_stack.last().copied() else {
+            return (r.w > 0.0 && r.h > 0.0).then_some(r);
+        };
+        let inter = intersect_rect(clip, r);
+        (inter.w > 0.0 && inter.h > 0.0).then_some(inter)
+    }
+
+    pub fn push_hit(&mut self, mut zone: HitZone) {
+        let Some(r) = self.clip_hit(zone.rect) else {
+            return;
+        };
+        zone.rect = r;
         self.hits.push(zone);
     }
 
     pub fn click(&mut self, id: impl Into<String>, rect: Rect, action: Action) {
+        let Some(rect) = self.clip_hit(rect) else {
+            return;
+        };
         self.hits.push(HitZone {
             id: id.into(),
             rect,
@@ -283,6 +314,9 @@ impl UiFrame {
     }
 
     pub fn click_tip(&mut self, id: impl Into<String>, rect: Rect, action: Action, tip: impl Into<String>) {
+        let Some(rect) = self.clip_hit(rect) else {
+            return;
+        };
         self.hits.push(HitZone {
             id: id.into(),
             rect,
@@ -295,6 +329,9 @@ impl UiFrame {
     }
 
     pub fn click_layer(&mut self, id: impl Into<String>, rect: Rect, action: Action, layer: u8) {
+        let Some(rect) = self.clip_hit(rect) else {
+            return;
+        };
         self.hits.push(HitZone {
             id: id.into(),
             rect,
@@ -306,7 +343,25 @@ impl UiFrame {
         });
     }
 
+    pub fn click_layer_cursor(&mut self, id: impl Into<String>, rect: Rect, action: Action, cursor: CursorKind, layer: u8) {
+        let Some(rect) = self.clip_hit(rect) else {
+            return;
+        };
+        self.hits.push(HitZone {
+            id: id.into(),
+            rect,
+            kind: HitKind::Click(action),
+            cursor,
+            tooltip: None,
+            interactive: true,
+            layer,
+        });
+    }
+
     pub fn input_hit(&mut self, id: impl Into<String>, rect: Rect, layer: u8) {
+        let Some(rect) = self.clip_hit(rect) else {
+            return;
+        };
         let id_s = id.into();
         self.hits.push(HitZone {
             id: format!("in:{id_s}"),
@@ -433,4 +488,29 @@ pub fn draw_tooltip(canvas: &mut Canvas<'_>, text: &str, mx: f32, my: f32, desig
     canvas.fill_rrect(r, 6.0, theme::ELEVATED);
     canvas.stroke_rrect(r, 6.0, 1.0, theme::SEPARATOR);
     canvas.draw_text(text, r.inset(7.0, 0.0), st, theme::LABEL, crate::gfx::Align::Center, crate::gfx::VAlign::Middle);
+}
+
+fn intersect_rect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
+#[cfg(test)]
+mod batch2_tests {
+    use super::{Action, Rect, UiFrame};
+
+    #[test]
+    fn clip_stack_drops_outside_hits_and_clamps_partial_hits() {
+        let mut ui = UiFrame::default();
+        ui.push_clip(Rect::new(0.0, 100.0, 200.0, 100.0));
+        ui.click("above", Rect::new(10.0, 10.0, 50.0, 20.0), Action::ClosePopup);
+        ui.click("partial", Rect::new(10.0, 90.0, 50.0, 30.0), Action::ClosePopup);
+        ui.pop_clip();
+        assert!(ui.hit_test_top(20.0, 20.0).is_none());
+        assert!(ui.hit_test_top(20.0, 95.0).is_none());
+        assert_eq!(ui.hit_test_top(20.0, 105.0).map(|z| z.id.as_str()), Some("partial"));
+    }
 }

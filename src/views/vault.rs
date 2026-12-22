@@ -209,6 +209,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
         let now = Instant::now();
         let feedback = app.vault.feedback.as_ref().filter(|(_, _, u)| *u > now).map(|(id, t, _)| (id.clone(), t.clone()));
 
+        ui.push_clip(list_r);
         canvas.with_clip(list_r, |c| {
             for (i, item) in items.iter().enumerate() {
                 let ry = list_r.y + i as f32 * row_h - app.vault.scroll_y;
@@ -229,12 +230,11 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                 let rev = app.vault.revealed.get(&item.id).filter(|(_, u)| *u > now).map(|(v, _)| v.clone());
 
                 if item.kind == crate::backend::vault::Kind::Password {
-                    let sub_w = (rr.w - 170.0).max(40.0);
+                    let sub_w = (rr.w - 178.0).max(40.0);
                     c.draw_text(&item.name, Rect::new(mono.right() + 10.0, rr.y + 6.0, sub_w, 16.0), theme::body(design).weight(500), theme::LABEL, Align::Left, VAlign::Middle);
-                    if is_fb {
-                        let msg = &feedback.as_ref().unwrap().1;
+                    if let Some((_, msg)) = is_fb.then_some(feedback.as_ref()).flatten() {
                         c.draw_icon(IconId::Check, IconWeight::Bold, mono.right() + 15.0, rr.y + 30.0, 11.0, theme::GREEN);
-                        c.draw_text(msg, Rect::new(mono.right() + 24.0, rr.y + 23.0, sub_w, 14.0), theme::caption(design), theme::GREEN, Align::Left, VAlign::Middle);
+                        c.draw_text(msg, Rect::new(mono.right() + 24.0, rr.y + 23.0, (sub_w - 14.0).max(20.0), 14.0), theme::caption(design), theme::GREEN, Align::Left, VAlign::Middle);
                     } else if let Some(pw) = rev.as_deref() {
                         c.draw_text(pw, Rect::new(mono.right() + 10.0, rr.y + 23.0, sub_w, 14.0), theme::caption(design).tabular(), theme::LABEL, Align::Left, VAlign::Middle);
                     } else {
@@ -287,15 +287,16 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                     }
                     c.draw_text(&code_s, Rect::new(rr.right() - 120.0, rr.y, 82.0, rr.h), theme::title(design).weight(500).tracking(0.06).tabular(), theme::LABEL, Align::Right, VAlign::Middle);
 
+                    ui.click(format!("va:tc:{}", item.id), Rect::new(rr.x, rr.y, rr.w - 30.0, rr.h), Action::VaultCopy(item.id.clone(), "code".into()));
                     if hovered {
                         let del_conf = app.vault.confirm_delete_id.as_ref().is_some_and(|(id, u)| id == &item.id && *u > now);
                         let dr = Rect::new(rr.right() - 150.0, rr.cy() - 14.0, 28.0, 28.0);
                         widgets::draw_header_button(c, ui, &format!("va:del:{}", item.id), dr, IconId::Trash, IconWeight::Bold, del_conf, false, del_conf.then_some(theme::RED), if del_conf { "Really delete?" } else { "Delete" }, Action::VaultDelete(item.id.clone()));
                     }
-                    ui.click(format!("va:tc:{}", item.id), Rect::new(rr.x, rr.y, rr.w - 30.0, rr.h), Action::VaultCopy(item.id.clone(), "code".into()));
                 }
             }
         });
+        ui.pop_clip();
     }
 
     // Floating notice toast

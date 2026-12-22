@@ -55,6 +55,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
 
     let copied_key = app.shelf.copied_key.as_ref().filter(|(_, u)| *u > Instant::now()).map(|(k, _)| k.clone());
 
+    ui.push_clip(body);
     canvas.with_clip(body, |c| {
         for (i, item) in app.persisted.shelf.iter().enumerate() {
             let cx = body.x + i as f32 * (card_w + gap) - app.shelf.scroll_x;
@@ -84,9 +85,10 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                 VAlign::Middle,
             );
             let foot_y = top_r.bottom() + 20.0;
+            let sz_w = if hovered { (cr.w - 72.0).max(20.0) } else { 50.0 };
             c.draw_text(
                 &format::format_bytes(item.size as f64, 0),
-                Rect::new(cr.x + 8.0, foot_y, 50.0, 14.0),
+                Rect::new(cr.x + 8.0, foot_y, sz_w, 14.0),
                 theme::caption(design).tabular(),
                 theme::LABEL_3,
                 Align::Left,
@@ -115,6 +117,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             }
         }
     });
+    ui.pop_clip();
 
     if app.drag_hovering {
         canvas.fill_rrect(body, 14.0, Color::rgba(0, 0, 0, 0.70));

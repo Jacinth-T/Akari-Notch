@@ -117,11 +117,11 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     canvas.draw_icon(if p.auto { IconId::NavigationArrow } else { IconId::MapPin }, IconWeight::Fill, loc_r.x + 6.0, loc_r.cy(), 11.0, loc_col);
     canvas.draw_text(&p.name, Rect::new(loc_r.x + 16.0, loc_r.y, loc_r.w - 16.0, 18.0), theme::footnote(design).weight(500), loc_col, Align::Left, VAlign::Middle);
     ui.click_tip("wx:loc", loc_r, Action::WeatherOpenSearch, "Change location");
-    canvas.draw_text(desc, Rect::new(loc_x, body.y + 26.0, 160.0, 14.0), theme::caption(design), theme::LABEL_3, Align::Left, VAlign::Middle);
+    let rcol_x = body.right() - 130.0;
+    canvas.draw_text(desc, Rect::new(loc_x, body.y + 26.0, (rcol_x - 8.0 - loc_x).max(40.0), 14.0), theme::caption(design), theme::LABEL_3, Align::Left, VAlign::Middle);
 
     // Right stats
     let stat_st = theme::caption(design).tabular().no_ellipsis();
-    let rcol_x = body.right() - 130.0;
     canvas.draw_text(&format!("feels like {}", format::format_temp(fc.current.feels, unit)), Rect::new(rcol_x, body.y + 2.0, 130.0, 14.0), stat_st, theme::LABEL_3, Align::Right, VAlign::Middle);
     let wind_s = format::format_wind(fc.current.wind, unit);
     let ww = canvas.measure_text(&wind_s, stat_st, 120.0).0.ceil() + 4.0;

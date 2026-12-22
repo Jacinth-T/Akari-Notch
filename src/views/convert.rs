@@ -89,7 +89,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                 c.fill_rect(Rect::new(rr.x + 12.0, rr.bottom() - 1.0, rr.w - 24.0, 1.0), theme::SEPARATOR);
             }
             c.draw_icon(convert_kind_icon(&f.kind), IconWeight::Duotone, rr.x + 19.5, rr.cy(), 15.0, if skipped { theme::LABEL_4 } else { theme::LABEL_2 });
-            let right_w = if skipped { 140.0 } else { 80.0 };
+            let right_w = if skipped { 170.0 } else { 80.0 };
             c.draw_text(&f.name, Rect::new(rr.x + 36.0, rr.y, (rr.w - 48.0 - right_w).max(20.0), rr.h), theme::footnote(design), if skipped { theme::LABEL_3 } else { theme::LABEL }, Align::Left, VAlign::Middle);
             if skipped {
                 let s = format!("already {}", target.as_deref().unwrap_or("").to_uppercase());
@@ -195,15 +195,6 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             let idx = match app.convert.size { 2048 => 1, 1024 => 2, 512 => 3, _ => 0 };
             widgets::draw_segmented(canvas, ui, "convert-size", body.x, cy + 2.0, &opts, idx, true, design);
         }
-        let show_q = target.as_deref() == Some("jpg")
-            || (needs_ffmpeg && !matches!(target.as_deref(), Some("wav" | "flac")));
-        if show_q {
-            let qx = if kind.as_deref() == Some("image") { body.x + 228.0 } else { body.x };
-            canvas.draw_text("Quality", Rect::new(qx, cy, 42.0, 28.0), theme::caption(design), theme::LABEL_3, Align::Left, VAlign::Middle);
-            widgets::draw_slider(canvas, ui, "cv:q", Rect::new(qx + 46.0, cy + 4.0, 80.0, 20.0), app.convert.quality, 30.0, 100.0, 5.0, SliderTarget::ConvertQuality);
-            canvas.draw_text(&format!("{}", app.convert.quality.round() as i32), Rect::new(qx + 130.0, cy, 28.0, 28.0), theme::caption(design).tabular(), theme::LABEL_2, Align::Right, VAlign::Middle);
-        }
-
         let go_lbl = if app.convert.busy {
             "Converting …".to_string()
         } else if pending_count > 1 {
@@ -214,6 +205,18 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
         let go_w = widgets::measure_button(canvas, &go_lbl, false, design);
         let can_go = target.is_some() && !app.convert.busy && pending_count > 0 && !(needs_ffmpeg && !app.convert.ffmpeg);
         let clr_r = Rect::new(body.right() - go_w - 34.0, cy, 28.0, 28.0);
+
+        let show_q = target.as_deref() == Some("jpg")
+            || (needs_ffmpeg && !matches!(target.as_deref(), Some("wav" | "flac")));
+        if show_q {
+            let qx = if kind.as_deref() == Some("image") { body.x + 228.0 } else { body.x };
+            let avail = (clr_r.x - 8.0 - qx).max(96.0);
+            let sl_w = (avail - 78.0).clamp(36.0, 80.0);
+            canvas.draw_text("Quality", Rect::new(qx, cy, 42.0, 28.0), theme::caption(design), theme::LABEL_3, Align::Left, VAlign::Middle);
+            widgets::draw_slider(canvas, ui, "cv:q", Rect::new(qx + 46.0, cy + 4.0, sl_w, 20.0), app.convert.quality, 30.0, 100.0, 5.0, SliderTarget::ConvertQuality);
+            canvas.draw_text(&format!("{}", app.convert.quality.round() as i32), Rect::new(qx + 50.0 + sl_w, cy, 28.0, 28.0), theme::caption(design).tabular(), theme::LABEL_2, Align::Right, VAlign::Middle);
+        }
+
         widgets::draw_header_button(canvas, ui, "cv:clr", clr_r, IconId::X, IconWeight::Bold, false, false, None, "Clear", Action::ConvertClear);
         widgets::draw_button(canvas, ui, "cv:go", Rect::new(body.right() - go_w, cy, go_w, 28.0), &go_lbl, None, true, !can_go, design, Action::ConvertStart);
     }
