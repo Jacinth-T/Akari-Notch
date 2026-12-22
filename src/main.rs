@@ -6,6 +6,7 @@ mod app_types;
 mod audio_alarm;
 mod backend;
 mod gfx;
+mod perf;
 mod platform;
 mod state;
 mod ui;
@@ -365,7 +366,7 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
         if st.app.needs_render || anim {
             st.app.needs_render = false;
             let mut ui = std::mem::take(&mut st.app.ui);
-            let render_res = st.gfx.render(|canvas| {
+            let render_res = st.gfx.render(dt, |canvas| {
                 views::draw_notch(canvas, &mut ui, &mut st.app);
             });
             st.app.ui = ui;
@@ -529,25 +530,45 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
             let mut want_capture = false;
+            let mut active_slider = false;
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         st.app.handle_pointer_down(x, y);
                         want_capture = st.app.has_pointer_capture();
+                        active_slider = st.app.active_slider.is_some();
                     }
                 }
             });
+            let mut prev_cap = 0isize;
+            let mut after_cap = 0isize;
             if want_capture {
-                SetCapture(hwnd);
+                prev_cap = SetCapture(hwnd).0 as isize;
+                after_cap = GetCapture().0 as isize;
+            }
+            if perf::enabled() {
+                let ex = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+                );
+                let tid = windows::Win32::System::Threading::GetCurrentThreadId();
+                perf::log(&format!(
+                    "WM_LBUTTONDOWN ({x:.1},{y:.1}) hwnd={} tid={tid} want_cap={want_capture} slider={active_slider} prev_cap={prev_cap} after_cap={after_cap} transp={}",
+                    hwnd.0 as isize,
+                    (ex & 0x20) != 0
+                ));
             }
             render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            let cap_before = GetCapture().0 as isize;
+            let mut slider_before = false;
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
+                        slider_before = st.app.active_slider.is_some();
                         st.app.handle_pointer_up(x, y);
                     }
                 }
@@ -555,10 +576,26 @@ unsafe extern "system" fn wnd_proc(
             if GetCapture() == hwnd {
                 let _ = ReleaseCapture();
             }
+            if perf::enabled() {
+                let ex = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+                );
+                perf::log(&format!(
+                    "WM_LBUTTONUP ({x:.1},{y:.1}) cap_before={cap_before} slider_before={slider_before} transp={}",
+                    (ex & 0x20) != 0
+                ));
+            }
             render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
+            if perf::enabled() {
+                perf::log(&format!(
+                    "WM_CAPTURECHANGED new_hwnd={} self_hwnd={}",
+                    lparam.0, hwnd.0 as isize
+                ));
+            }
             if lparam.0 != hwnd.0 as isize {
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
@@ -743,6 +780,7 @@ unsafe extern "system" fn wnd_proc(
                 });
                 render_and_schedule(hwnd, dt);
             } else if id == TIMER_PERIODIC {
+                perf::maybe_flush_window();
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {

@@ -155,6 +155,7 @@ impl<'a> Canvas<'a> {
         h: f32,
     ) -> Self {
         let brush = unsafe { dc.CreateSolidColorBrush(&Color::WHITE.to_d2d(), None).ok() };
+        crate::perf::inc_brush();
         Self {
             dc,
             factory,
@@ -248,6 +249,7 @@ impl<'a> Canvas<'a> {
                     layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                 };
                 self.dc.PushLayer(&params, layer.as_ref());
+                crate::perf::inc_layer();
                 self.layer_depth += 1;
                 f(self);
                 self.layer_depth -= 1;
@@ -264,6 +266,7 @@ impl<'a> Canvas<'a> {
     pub fn with_clip<F: FnOnce(&mut Self)>(&mut self, rect: Rect, f: F) {
         unsafe {
             self.dc.PushAxisAlignedClip(&rect.to_d2d(), windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            crate::perf::inc_clip();
         }
         self.layer_depth += 1;
         f(self);
@@ -328,6 +331,7 @@ impl<'a> Canvas<'a> {
             self.opacity_stack = saved_ops;
 
             if let Ok(blur) = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur) {
+                crate::perf::inc_blur();
                 let off_img: ID2D1Image = off.cast().unwrap();
                 blur.SetInput(0, Some(&off_img), true);
                 let _ = blur.SetValue(
@@ -473,6 +477,7 @@ impl<'a> Canvas<'a> {
         let p1 = pt(cx + r * e.cos(), cy + r * e.sin());
         unsafe {
             let Ok(geom) = self.factory.CreatePathGeometry() else { return };
+            crate::perf::inc_geom();
             let Ok(sink) = geom.Open() else { return };
             sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
             let arc_size = if sweep_deg.abs() > 180.0 {
@@ -511,6 +516,7 @@ impl<'a> Canvas<'a> {
         if pts.len() < 2 || color.a * self.current_opacity() <= 0.001 { return; }
         unsafe {
             let Ok(geom) = self.factory.CreatePathGeometry() else { return };
+            crate::perf::inc_geom();
             let Ok(sink) = geom.Open() else { return };
             sink.BeginFigure(pt(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
             for &(x, y) in &pts[1..] {
@@ -568,6 +574,7 @@ impl<'a> Canvas<'a> {
         let op = self.current_opacity();
         unsafe {
             let Ok(geom) = self.factory.CreatePathGeometry() else { return };
+            crate::perf::inc_geom();
             let Ok(sink) = geom.Open() else { return };
             sink.BeginFigure(pt(pts[0].0, bottom_y), D2D1_FIGURE_BEGIN_FILLED);
             for &(x, y) in pts { sink.AddLine(pt(x, y)); }
@@ -662,6 +669,7 @@ impl<'a> Canvas<'a> {
             self.dc.SetTransform(&prev_xf);
 
             let Ok(fx) = self.dc.CreateEffect(&CLSID_D2D1Shadow) else { return };
+            crate::perf::inc_shadow();
             let off_img: ID2D1Image = off.cast().unwrap();
             fx.SetInput(0, Some(&off_img), true);
             let _ = fx.SetValue(
@@ -793,6 +801,7 @@ impl<'a> Canvas<'a> {
                         layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                     };
                     self.dc.PushLayer(&params, None);
+                    crate::perf::inc_layer();
                     draw_inner(self);
                     self.dc.PopLayer();
                     let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);

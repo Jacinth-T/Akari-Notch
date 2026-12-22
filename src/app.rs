@@ -903,6 +903,13 @@ impl App {
                     return;
                 }
                 self.cursor_inside = inside;
+                if crate::perf::enabled() {
+                    let r = self.current_hit_rect;
+                    crate::perf::log(&format!(
+                        "HOVER inside={inside} status={:?} kb={} pin={} slider={} rect=({:.1},{:.1},{:.1},{:.1})",
+                        self.status, self.has_kb_focus, self.pinned, self.active_slider.is_some(), r.x, r.y, r.w, r.h
+                    ));
+                }
                 if inside {
                     self.leave_close_due = None;
                     if self.status == NotchStatus::Closed {

@@ -174,6 +174,13 @@ pub fn spawn(ctx: Arc<AppContext>) {
 
                 if last_ignore != Some(ignore) {
                     set_ignore_cursor_events(hwnd, ignore);
+                    if crate::perf::enabled() {
+                        let pin = *state.pinned.lock().unwrap_or_else(|e| e.into_inner());
+                        crate::perf::log(&format!(
+                            "HIT ignore={ignore} inside={inside} pinned={pin} drag={dragging} cur=({x:.1},{y:.1}) rect=({:.1},{:.1},{:.1},{:.1}) scale={scale:.2}",
+                            rect.x, rect.y, rect.w, rect.h
+                        ));
+                    }
                     last_ignore = Some(ignore);
                 }
                 if last_inside != Some(inside) {

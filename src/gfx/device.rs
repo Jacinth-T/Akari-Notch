@@ -85,6 +85,22 @@ impl GfxDevice {
                 Flags: 0,
             };
             let swap_chain = dxgi_factory.CreateSwapChainForComposition(&dxgi_device, &desc, None)?;
+            if crate::perf::enabled() {
+                if let Ok(a1) = dxgi_adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter1>() {
+                    if let Ok(ad) = a1.GetDesc1() {
+                        let end = ad.Description.iter().position(|&c| c == 0).unwrap_or(ad.Description.len());
+                        let name = String::from_utf16_lossy(&ad.Description[..end]);
+                        crate::perf::log(&format!(
+                            "INIT adapter={name:?} vendor=0x{:04x} device=0x{:04x} software={} buffers={} swap_effect={:?} present_interval=1 scale={scale:.2} px={pixel_w}x{pixel_h}",
+                            ad.VendorId,
+                            ad.DeviceId,
+                            (ad.Flags & 2) != 0,
+                            desc.BufferCount,
+                            desc.SwapEffect.0
+                        ));
+                    }
+                }
+            }
 
             let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device)?;
             let target = dcomp_device.CreateTargetForHwnd(hwnd, true)?;
@@ -245,12 +261,19 @@ impl GfxDevice {
         matches!(code, 0x887A0005 | 0x887A0007 | 0x8899000C)
     }
 
-    pub fn render<F>(&mut self, draw: F) -> windows::core::Result<()>
+    pub fn render<F>(&mut self, dt_secs: f32, draw: F) -> windows::core::Result<()>
     where
         F: FnOnce(&mut Canvas<'_>),
     {
         let Some(target) = self.target_bmp.clone() else {
             return Ok(());
+        };
+        let perf_on = crate::perf::enabled();
+        let draw_t0 = if perf_on {
+            crate::perf::reset_counts();
+            Some(std::time::Instant::now())
+        } else {
+            None
         };
         unsafe {
             self.dc.SetTarget(&target);
@@ -280,6 +303,8 @@ impl GfxDevice {
 
             self.dc.EndDraw(None, None)?;
             self.dc.SetTarget(None);
+            let draw_cpu_ms = draw_t0.map(|t| t.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0);
+            let pres_t0 = perf_on.then(std::time::Instant::now);
             if let Some(sc) = &self.swap_chain {
                 let hr = sc.Present(1, Default::default());
                 if hr.is_err() {
@@ -288,6 +313,10 @@ impl GfxDevice {
             }
             if let Some(dcomp) = &self.dcomp_device {
                 dcomp.Commit()?;
+            }
+            if perf_on {
+                let pres_ms = pres_t0.map(|t| t.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0);
+                crate::perf::record_frame(dt_secs, draw_cpu_ms, pres_ms);
             }
         }
         Ok(())

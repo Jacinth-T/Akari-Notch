@@ -335,6 +335,7 @@ impl FontManager {
                 max_w.max(0.0),
                 max_h.max(0.0),
             )?;
+            crate::perf::inc_text_layout();
             let _ = layout.SetTextAlignment(match align {
                 crate::gfx::canvas::Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 crate::gfx::canvas::Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,

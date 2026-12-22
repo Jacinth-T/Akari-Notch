@@ -1,0 +1,197 @@
+//! Opt-in performance & input diagnostics enabled only when `AKARI_PERF=1`.
+//! Zero allocation, zero locks, and zero file I/O when unset.
+
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+static ENABLED: OnceLock<bool> = OnceLock::new();
+static STATE: OnceLock<Mutex<PerfState>> = OnceLock::new();
+
+#[inline]
+pub fn enabled() -> bool {
+    *ENABLED.get_or_init(|| std::env::var_os("AKARI_PERF").is_some_and(|v| v == "1"))
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct FrameCounts {
+    pub brushes: u32,
+    pub geoms: u32,
+    pub shadows: u32,
+    pub blurs: u32,
+    pub layers: u32,
+    pub clips: u32,
+    pub text_layouts: u32,
+}
+
+struct FrameSample {
+    interval_ms: f64,
+    dt_ms: f64,
+    draw_cpu_ms: f64,
+    present_ms: f64,
+    counts: FrameCounts,
+}
+
+struct PerfState {
+    file: Option<std::fs::File>,
+    started: Instant,
+    window_start: Instant,
+    last_frame_at: Option<Instant>,
+    samples: Vec<FrameSample>,
+    pending_counts: FrameCounts,
+}
+
+fn with_state<F: FnOnce(&mut PerfState)>(f: F) {
+    if !enabled() {
+        return;
+    }
+    let m = STATE.get_or_init(|| {
+        let path = std::env::temp_dir().join("akari-perf.log");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok();
+        let now = Instant::now();
+        Mutex::new(PerfState {
+            file,
+            started: now,
+            window_start: now,
+            last_frame_at: None,
+            samples: Vec::with_capacity(256),
+            pending_counts: FrameCounts::default(),
+        })
+    });
+    if let Ok(mut guard) = m.lock() {
+        f(&mut guard);
+    }
+}
+
+fn write_line(st: &mut PerfState, msg: &str) {
+    let t_ms = st.started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(ref mut f) = st.file {
+        let _ = writeln!(f, "[{t_ms:10.1}ms] {msg}");
+        let _ = f.flush();
+    }
+}
+
+pub fn log(msg: &str) {
+    with_state(|st| write_line(st, msg));
+}
+
+pub fn reset_counts() {
+    if !enabled() {
+        return;
+    }
+    with_state(|st| st.pending_counts = FrameCounts::default());
+}
+
+pub fn inc_brush() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.brushes = st.pending_counts.brushes.saturating_add(1));
+}
+pub fn inc_geom() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.geoms = st.pending_counts.geoms.saturating_add(1));
+}
+pub fn inc_shadow() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.shadows = st.pending_counts.shadows.saturating_add(1));
+}
+pub fn inc_blur() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.blurs = st.pending_counts.blurs.saturating_add(1));
+}
+pub fn inc_layer() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.layers = st.pending_counts.layers.saturating_add(1));
+}
+pub fn inc_clip() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.clips = st.pending_counts.clips.saturating_add(1));
+}
+pub fn inc_text_layout() {
+    if !enabled() { return; }
+    with_state(|st| st.pending_counts.text_layouts = st.pending_counts.text_layouts.saturating_add(1));
+}
+
+pub fn record_frame(dt_secs: f32, draw_cpu_ms: f64, present_ms: f64) {
+    with_state(|st| {
+        let now = Instant::now();
+        let interval_ms = st
+            .last_frame_at
+            .map(|prev| now.duration_since(prev).as_secs_f64() * 1000.0)
+            .unwrap_or(0.0);
+        st.last_frame_at = Some(now);
+        let counts = st.pending_counts;
+        st.pending_counts = FrameCounts::default();
+        st.samples.push(FrameSample {
+            interval_ms,
+            dt_ms: dt_secs as f64 * 1000.0,
+            draw_cpu_ms,
+            present_ms,
+            counts,
+        });
+        if st.window_start.elapsed() >= Duration::from_secs(2) {
+            flush_window(st, now);
+        }
+    });
+}
+
+pub fn maybe_flush_window() {
+    with_state(|st| {
+        if st.window_start.elapsed() >= Duration::from_secs(2) {
+            let now = Instant::now();
+            flush_window(st, now);
+        }
+    });
+}
+
+fn flush_window(st: &mut PerfState, now: Instant) {
+    let n = st.samples.len();
+    st.window_start = now;
+    if n == 0 {
+        write_line(st, "PERF frames=0");
+        return;
+    }
+    let mut intervals: Vec<f64> = st
+        .samples
+        .iter()
+        .map(|s| s.interval_ms)
+        .filter(|&v| v > 0.0)
+        .collect();
+    intervals.sort_by(|a, b| a.total_cmp(b));
+    let avg_int = if intervals.is_empty() {
+        0.0
+    } else {
+        intervals.iter().sum::<f64>() / intervals.len() as f64
+    };
+    let p95_int = if intervals.is_empty() {
+        0.0
+    } else {
+        let idx = ((intervals.len() as f64 * 0.95).ceil() as usize)
+            .saturating_sub(1)
+            .min(intervals.len().saturating_sub(1));
+        intervals.get(idx).copied().unwrap_or(0.0)
+    };
+    let max_int = intervals.last().copied().unwrap_or(0.0);
+    let over_20 = intervals.iter().filter(|&&v| v > 20.0).count();
+    let avg_dt = st.samples.iter().map(|s| s.dt_ms).sum::<f64>() / n as f64;
+    let avg_draw = st.samples.iter().map(|s| s.draw_cpu_ms).sum::<f64>() / n as f64;
+    let avg_pres = st.samples.iter().map(|s| s.present_ms).sum::<f64>() / n as f64;
+    let nf = n as f64;
+    let avg_sh = st.samples.iter().map(|s| s.counts.shadows as f64).sum::<f64>() / nf;
+    let avg_bl = st.samples.iter().map(|s| s.counts.blurs as f64).sum::<f64>() / nf;
+    let avg_ly = st.samples.iter().map(|s| s.counts.layers as f64).sum::<f64>() / nf;
+    let avg_cl = st.samples.iter().map(|s| s.counts.clips as f64).sum::<f64>() / nf;
+    let avg_tx = st.samples.iter().map(|s| s.counts.text_layouts as f64).sum::<f64>() / nf;
+    let avg_br = st.samples.iter().map(|s| s.counts.brushes as f64).sum::<f64>() / nf;
+    let avg_ge = st.samples.iter().map(|s| s.counts.geoms as f64).sum::<f64>() / nf;
+    write_line(
+        st,
+        &format!(
+            "PERF frames={n} int_avg={avg_int:.2}ms int_p95={p95_int:.2}ms int_max={max_int:.2}ms dt_avg={avg_dt:.2}ms draw_avg={avg_draw:.2}ms present_avg={avg_pres:.2}ms over20={over_20} counts(sh={avg_sh:.1} bl={avg_bl:.1} ly={avg_ly:.1} cl={avg_cl:.1} tx={avg_tx:.1} br={avg_br:.1} ge={avg_ge:.1})"
+        ),
+    );
+    st.samples.clear();
+}
