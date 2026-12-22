@@ -101,6 +101,7 @@ pub struct App {
     pub last_fps_poll: Instant,
     pub last_mixer_poll: Instant,
     pub last_controls_poll: Instant,
+    pub volume_in_flight: bool,
     pub last_weather_poll: Instant,
     pub last_trading_poll: Instant,
     pub last_usage_poll: Instant,
@@ -224,6 +225,7 @@ impl App {
             last_fps_poll: now - Duration::from_secs(10),
             last_mixer_poll: now - Duration::from_secs(10),
             last_controls_poll: now - Duration::from_secs(10),
+            volume_in_flight: false,
             last_weather_poll: now - Duration::from_secs(1000),
             last_trading_poll: now - Duration::from_secs(1000),
             last_usage_poll: now - Duration::from_secs(1000),
@@ -1132,29 +1134,11 @@ impl App {
                     .as_ref()
                     .or(self.media.system_vol.as_ref())
                     .is_some_and(|v| v.muted);
-                let ctx = self.ctx.clone();
-                self.ctx.spawn_async(async move {
-                    if let Ok(v) = controls::volume_set(None, Some(next)).await {
-                        ctx.dispatch(move |app| {
-                            app.overview.volume = Some(v.clone());
-                            app.media.system_vol = Some(v);
-                            app.needs_render = true;
-                        });
-                    }
-                });
+                controls::request_volume_set(&self.ctx, None, Some(next));
             }
             Action::SetMasterVolume(v) => {
                 let lvl = clamp_unit_level(v);
-                let ctx = self.ctx.clone();
-                self.ctx.spawn_async(async move {
-                    if let Ok(vol) = controls::volume_set(Some(lvl), None).await {
-                        ctx.dispatch(move |app| {
-                            app.overview.volume = Some(vol.clone());
-                            app.media.system_vol = Some(vol);
-                            app.needs_render = true;
-                        });
-                    }
-                });
+                controls::request_volume_set(&self.ctx, Some(lvl), None);
             }
             // Media
             Action::MediaOpenSource => {
@@ -3479,14 +3463,17 @@ impl App {
             });
         }
 
-        // Live system volume poll (every 1s while Overview or Media mixer is visible, matching main)
-        let vol_visible = self.status == NotchStatus::Open
-            && (self.active_tab == "overview" || (self.active_tab == "media" && self.media.mixer_open));
-        if vol_visible
-            && !self.overview.dragging_vol
-            && self.active_slider.is_none()
-            && now.duration_since(self.last_controls_poll) >= Duration::from_secs(1)
-        {
+        // Live system volume poll (every 2s while Overview or Media mixer is visible)
+        if should_poll_volume(
+            self.status == NotchStatus::Open,
+            &self.active_tab,
+            self.media.mixer_open,
+            self.overview.dragging_vol,
+            self.active_slider.is_some(),
+            now,
+            self.last_controls_poll,
+            self.volume_in_flight,
+        ) {
             self.poll_volume();
         }
 
@@ -3802,23 +3789,28 @@ impl App {
 
     fn poll_volume(&mut self) {
         self.last_controls_poll = Instant::now();
-        let ctx = self.ctx.clone();
-        self.ctx.spawn_async(async move {
-            if let Ok(v) = controls::volume_get().await {
-                ctx.dispatch(move |app| {
-                    if !app.overview.dragging_vol && app.active_slider.is_none() {
-                        let changed = app.overview.volume.as_ref().is_none_or(|old| {
-                            (old.level - v.level).abs() >= 0.004 || old.muted != v.muted
-                        });
-                        if changed {
-                            app.overview.volume = Some(v.clone());
-                            app.media.system_vol = Some(v);
-                            app.needs_render = true;
-                        }
-                    }
-                });
-            }
+        self.volume_in_flight = true;
+        controls::request_volume_get(&self.ctx);
+    }
+
+    pub fn apply_volume_result(&mut self, vol: Option<controls::Volume>, from_set: bool) {
+        if !from_set {
+            self.volume_in_flight = false;
+        }
+        let Some(v) = vol else { return };
+        if !from_set && (self.overview.dragging_vol || self.active_slider.is_some()) {
+            return;
+        }
+        let changed = self.overview.volume.as_ref().is_none_or(|old| {
+            (old.level - v.level).abs() >= 0.004 || old.muted != v.muted
         });
+        if changed || from_set {
+            self.overview.volume = Some(v.clone());
+            self.media.system_vol = Some(v);
+            if changed {
+                self.needs_render = true;
+            }
+        }
     }
 
     fn poll_mixer(&mut self) {
@@ -4990,8 +4982,24 @@ fn seek_seconds_from_slider(ratio: f32, duration: f64) -> f64 {
     }
 }
 
+const VOLUME_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MIXER_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const MIXER_TIMEOUT: Duration = Duration::from_millis(2500);
+
+#[allow(clippy::too_many_arguments)]
+fn should_poll_volume(
+    open: bool,
+    tab: &str,
+    mixer_open: bool,
+    dragging_vol: bool,
+    slider_active: bool,
+    now: Instant,
+    last_poll: Instant,
+    in_flight: bool,
+) -> bool {
+    let visible = open && (tab == "overview" || (tab == "media" && mixer_open));
+    visible && !dragging_vol && !slider_active && !in_flight && now.duration_since(last_poll) >= VOLUME_POLL_INTERVAL
+}
 
 fn should_poll_mixer(
     open: bool,
@@ -5072,6 +5080,19 @@ mod batch2_app_tests {
         assert!(super::should_accept_mixer_result(true, 4, 4));
         assert!(!super::should_accept_mixer_result(false, 4, 4));
         assert!(!super::should_accept_mixer_result(true, 3, 4));
+    }
+
+    #[test]
+    fn volume_poll_uses_two_second_interval_and_visibility_guards() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        assert!(!super::should_poll_volume(false, "overview", false, false, false, t0 + Duration::from_secs(5), t0, false));
+        assert!(!super::should_poll_volume(true, "media", false, false, false, t0 + Duration::from_secs(5), t0, false));
+        assert!(!super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_millis(1999), t0, false));
+        assert!(super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_secs(2), t0, false));
+        assert!(super::should_poll_volume(true, "media", true, false, false, t0 + Duration::from_secs(2), t0, false));
+        assert!(!super::should_poll_volume(true, "overview", false, true, false, t0 + Duration::from_secs(5), t0, false));
+        assert!(!super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_secs(5), t0, true));
     }
 }
 
