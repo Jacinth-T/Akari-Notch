@@ -143,7 +143,10 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                                 c.draw_text(&format!("+{} more", names.len() - 1), Rect::new(inner.x, by - 14.0, inner.w, 14.0), theme::caption(design), theme::LABEL_3, Align::Left, VAlign::Bottom);
                                 by -= 16.0;
                             }
-                            c.draw_text(first, Rect::new(inner.x, by - 32.0, inner.w, 32.0), theme::footnote(design).weight(500).wrap(), theme::LABEL, Align::Left, VAlign::Bottom);
+                            let mut st = theme::footnote(design).weight(500).wrap();
+                            st.ellipsis = true;
+                            let (_, th) = c.measure_text(first, st, inner.w);
+                            c.draw_text(first, Rect::new(inner.x, by - 32.0, inner.w, 32.0), st, theme::LABEL, Align::Left, clip_body_valign(th, 32.0));
                             if !is_img {
                                 c.draw_icon(ic, IconWeight::Duotone, inner.x + 13.0, by - 50.0, 26.0, theme::LABEL_2);
                             }
@@ -153,11 +156,16 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
                             let hy = if rest.is_empty() { inner.bottom() - 16.0 } else { inner.bottom() - 44.0 };
                             c.draw_text(&host, Rect::new(inner.x, hy, inner.w, 16.0), theme::footnote(design).weight(600), theme::LINK, Align::Left, VAlign::Middle);
                             if !rest.is_empty() {
-                                c.draw_text(&rest, Rect::new(inner.x, hy + 16.0, inner.w, 28.0), theme::caption(design).wrap(), theme::LABEL_3, Align::Left, VAlign::Top);
+                                let mut st = theme::caption(design).wrap();
+                                st.ellipsis = true;
+                                c.draw_text(&rest, Rect::new(inner.x, hy + 16.0, inner.w, 28.0), st, theme::LABEL_3, Align::Left, VAlign::Top);
                             }
                         }
                         _ => {
-                            c.draw_text(&item.text, Rect::new(inner.x, inner.bottom() - 48.0, inner.w, 48.0), theme::footnote(design).wrap(), theme::LABEL_2, Align::Left, VAlign::Bottom);
+                            let mut st = theme::footnote(design).wrap();
+                            st.ellipsis = true;
+                            let (_, th) = c.measure_text(&item.text, st, inner.w);
+                            c.draw_text(&item.text, Rect::new(inner.x, inner.bottom() - 48.0, inner.w, 48.0), st, theme::LABEL_2, Align::Left, clip_body_valign(th, 48.0));
                         }
                     }
                 }
@@ -238,6 +246,14 @@ fn file_icon(name: &str) -> IconId {
     }
 }
 
+fn clip_body_valign(measured_h: f32, box_h: f32) -> VAlign {
+    if measured_h.is_finite() && measured_h > box_h + 0.5 {
+        VAlign::Top
+    } else {
+        VAlign::Bottom
+    }
+}
+
 fn split_url(url: &str) -> (String, String) {
     let s = url.trim();
     let without_scheme = s
@@ -251,4 +267,18 @@ fn split_url(url: &str) -> (String, String) {
     let host = host.strip_prefix("www.").unwrap_or(host).to_string();
     let rest = if rest == "/" { String::new() } else { rest.to_string() };
     (host, rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_body_anchors_short_text_bottom_and_overflowing_text_top() {
+        assert!(matches!(clip_body_valign(16.0, 48.0), VAlign::Bottom));
+        assert!(matches!(clip_body_valign(48.0, 48.0), VAlign::Bottom));
+        assert!(matches!(clip_body_valign(64.0, 48.0), VAlign::Top));
+        assert!(matches!(clip_body_valign(40.0, 32.0), VAlign::Top));
+        assert!(matches!(clip_body_valign(f32::NAN, 48.0), VAlign::Bottom));
+    }
 }
