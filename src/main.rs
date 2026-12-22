@@ -24,14 +24,14 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_CONTROL,
-    VK_MENU, VK_SHIFT, VK_SPACE,
+    GetCapture, GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
     KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, CS_DBLCLKS, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    IDC_SIZEALL, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CHAR,
+    ShowWindow, TranslateMessage, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MSG,
+    SWP_NOACTIVATE, SWP_NOMOVE, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR,
     WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
@@ -63,6 +63,7 @@ struct WindowState {
 thread_local! {
     static WIN_STATE: RefCell<Option<WindowState>> = const { RefCell::new(None) };
     static PENDING_DPI_SCALE: Cell<Option<f32>> = const { Cell::new(None) };
+    static PENDING_UTF16: RefCell<Utf16Decoder> = const { RefCell::new(Utf16Decoder { high: None }) };
 }
 
 fn install_panic_hook() {
@@ -215,7 +216,6 @@ fn main() {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("AkariNotchWindow");
         let wc = WNDCLASSW {
-            style: CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinst.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
@@ -410,7 +410,7 @@ fn drain_events(hwnd: HWND) {
             }
         }
     });
-    render_and_schedule(hwnd, 0.016);
+    render_and_schedule(hwnd, 0.0);
 }
 
 fn dip_xy(lparam: LPARAM, scale: f32) -> (f32, f32) {
@@ -451,7 +451,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -475,7 +475,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.016);
+                render_and_schedule(hwnd, 0.0);
             }
             LRESULT(0)
         }
@@ -488,19 +488,24 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            let mut want_capture = false;
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         st.app.handle_pointer_down(x, y);
+                        want_capture = st.app.has_pointer_capture();
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            if want_capture {
+                SetCapture(hwnd);
+            }
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -512,7 +517,23 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            if GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+            render_and_schedule(hwnd, 0.0);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if lparam.0 != hwnd.0 as isize {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.cancel_active_drags();
+                        }
+                    }
+                });
+                render_and_schedule(hwnd, 0.0);
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -524,7 +545,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -542,7 +563,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_MOUSEHWHEEL => {
@@ -560,25 +581,30 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let ctrl = key_down(VK_CONTROL.0 as i32);
             let shift = key_down(VK_SHIFT.0 as i32);
             let alt = key_down(VK_MENU.0 as i32);
+            let vk = wparam.0 as u32;
+            if msg == WM_SYSKEYDOWN && !should_handle_sys_key(vk, alt) {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
-                        st.app.handle_key(wparam.0 as u32, ctrl, shift, alt);
+                        st.app.handle_key(vk, ctrl, shift, alt);
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.016);
+            render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+            let ch = PENDING_UTF16.with(|d| d.borrow_mut().push((wparam.0 & 0xFFFF) as u16));
+            if let Some(ch) = ch {
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
@@ -586,7 +612,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.016);
+                render_and_schedule(hwnd, 0.0);
             }
             LRESULT(0)
         }
@@ -599,7 +625,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.016);
+                render_and_schedule(hwnd, 0.0);
             }
             LRESULT(0)
         }
@@ -699,5 +725,59 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[derive(Default)]
+struct Utf16Decoder {
+    high: Option<u16>,
+}
+
+impl Utf16Decoder {
+    fn push(&mut self, unit: u16) -> Option<char> {
+        match unit {
+            0xD800..=0xDBFF => {
+                self.high = Some(unit);
+                None
+            }
+            0xDC00..=0xDFFF => {
+                let hi = self.high.take()?;
+                let code = 0x10000 + (((hi as u32 - 0xD800) << 10) | (unit as u32 - 0xDC00));
+                char::from_u32(code)
+            }
+            _ => {
+                self.high = None;
+                char::from_u32(unit as u32)
+            }
+        }
+    }
+}
+
+fn should_handle_sys_key(vk: u32, alt: bool) -> bool {
+    alt && (vk == 0x25 || vk == 0x27)
+}
+
+#[cfg(test)]
+mod batch1_input_tests {
+    use super::{should_handle_sys_key, Utf16Decoder};
+
+    #[test]
+    fn utf16_decoder_handles_surrogate_pairs_and_bmp() {
+        let mut dec = Utf16Decoder::default();
+        assert_eq!(dec.push(b'A' as u16), Some('A'));
+        assert_eq!(dec.push(0xD83D), None);
+        assert_eq!(dec.push(0xDE00), Some('😀'));
+        assert_eq!(dec.push(0xDE00), None); // orphan low surrogate
+        assert_eq!(dec.push(0xD83D), None);
+        assert_eq!(dec.push(b'x' as u16), Some('x')); // interrupted surrogate clears high
+    }
+
+    #[test]
+    fn sys_key_only_intercepts_alt_arrows() {
+        assert!(should_handle_sys_key(0x25, true));
+        assert!(should_handle_sys_key(0x27, true));
+        assert!(!should_handle_sys_key(0x73, true)); // Alt+F4
+        assert!(!should_handle_sys_key(0x20, true)); // Alt+Space
+        assert!(!should_handle_sys_key(0x79, false)); // F10
     }
 }

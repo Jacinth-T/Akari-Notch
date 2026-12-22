@@ -1074,7 +1074,7 @@ impl App {
                 });
             }
             Action::SetMasterVolume(v) => {
-                let lvl = (v / 100.0).clamp(0.0, 1.0);
+                let lvl = clamp_unit_level(v);
                 let ctx = self.ctx.clone();
                 self.ctx.spawn_async(async move {
                     if let Ok(vol) = controls::volume_set(Some(lvl), None).await {
@@ -1115,13 +1115,32 @@ impl App {
                 }
             }
             Action::MixerSetLevel(id, v) => {
-                let lvl = (v / 100.0).clamp(0.0, 1.0);
-                if let Some(a) = self.media.mixer_apps.iter_mut().find(|a| a.id == id) {
-                    a.level = lvl;
+                let lvl = clamp_unit_level(v);
+                if id == "system" {
+                    if let Some(vol) = self.overview.volume.as_mut() {
+                        vol.level = lvl;
+                        if lvl > 0.0 {
+                            vol.muted = false;
+                        }
+                    }
+                    if let Some(vol) = self.media.system_vol.as_mut() {
+                        vol.level = lvl;
+                        if lvl > 0.0 {
+                            vol.muted = false;
+                        }
+                    }
+                    self.handle_action(Action::SetMasterVolume(lvl));
+                } else {
+                    if let Some(a) = self.media.mixer_apps.iter_mut().find(|a| a.id == id) {
+                        a.level = lvl;
+                        if lvl > 0.0 {
+                            a.muted = false;
+                        }
+                    }
+                    self.ctx.spawn_async(async move {
+                        let _ = mixer::mixer_set(id, Some(lvl), None).await;
+                    });
                 }
-                self.ctx.spawn_async(async move {
-                    let _ = mixer::mixer_set(id, Some(lvl), None).await;
-                });
             }
             Action::MediaSeek(secs) => {
                 let target_pos = if let Some(np) = self.media.np.as_mut() {
@@ -2547,9 +2566,15 @@ impl App {
             return;
         }
         if let Some((_, _, _, _, _, target)) = self.active_slider.take() {
-            if matches!(target, SliderTarget::MediaSeek) {
-                self.apply_slider(target, self.media.scrub_ratio * self.media.np.as_ref().map(|n| n.duration as f32).unwrap_or(0.0), true);
-                self.media.scrubbing = false;
+            match target {
+                SliderTarget::MediaSeek => {
+                    self.apply_slider(target, self.media.scrub_ratio, true);
+                    self.media.scrubbing = false;
+                }
+                SliderTarget::VaultGenLen | SliderTarget::AlarmVolume => {
+                    self.save_persisted();
+                }
+                _ => {}
             }
             self.overview.dragging_vol = false;
             self.sync_hit_test();
@@ -2762,8 +2787,10 @@ impl App {
             return;
         }
 
+        let pure_ctrl = is_pure_ctrl(ctrl, alt);
+
         // Paste files/images into Shelf or Convert, or scan QR in Vault TOTP form
-        if ctrl && vk == VK_V && self.ui.focused_input.is_none() {
+        if pure_ctrl && vk == VK_V && self.ui.focused_input.is_none() {
             if matches!(self.active_tab.as_str(), "shelf" | "convert") {
                 self.paste_files_into_active_tool();
                 return;
@@ -2775,7 +2802,7 @@ impl App {
         }
 
         // Apps keyboard navigation
-        if self.active_tab == "apps" && (vk == VK_UP || vk == VK_DOWN || vk == VK_RETURN || (ctrl && vk == VK_P)) {
+        if self.active_tab == "apps" && (vk == VK_UP || vk == VK_DOWN || vk == VK_RETURN || (pure_ctrl && vk == VK_P)) {
             let (_, all) = self.apps_sections();
             if all.is_empty() {
                 return;
@@ -2839,7 +2866,7 @@ impl App {
             let mut changed = false;
             let mut clip_copy: Option<String> = None;
             let mut clip_paste: Option<String> = None;
-            if ctrl && vk == VK_V {
+            if pure_ctrl && vk == VK_V {
                 clip_paste = arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok();
             }
             if let Some(buf) = self.active_buffer_mut(&fid) {
@@ -2850,13 +2877,13 @@ impl App {
                     VK_RIGHT => buf.move_right(shift),
                     VK_HOME => buf.move_home(shift),
                     VK_END => buf.move_end(shift),
-                    VK_A if ctrl => buf.select_all(),
-                    VK_C if ctrl && buf.has_selection() => clip_copy = Some(buf.selected_text().to_string()),
-                    VK_X if ctrl && buf.has_selection() => {
+                    VK_A if pure_ctrl => buf.select_all(),
+                    VK_C if pure_ctrl && buf.has_selection() => clip_copy = Some(buf.selected_text().to_string()),
+                    VK_X if pure_ctrl && buf.has_selection() => {
                         clip_copy = Some(buf.selected_text().to_string());
                         changed = buf.delete_selection();
                     }
-                    VK_V if ctrl => {
+                    VK_V if pure_ctrl => {
                         if let Some(t) = clip_paste {
                             changed = buf.insert_str(&t);
                         }
@@ -3077,7 +3104,11 @@ impl App {
         if self.snapshots.discord.call.as_ref().is_some_and(|c| c.speaking) {
             anim = true;
         }
-        if self.tooltip_state.is_some() {
+        if self
+            .tooltip_state
+            .as_ref()
+            .is_some_and(|(_, s)| s.elapsed() < Duration::from_millis(560))
+        {
             anim = true;
         }
 
@@ -3295,29 +3326,77 @@ impl App {
 
     // ---------- Helpers & Backend Calls ----------
 
+    pub fn has_pointer_capture(&self) -> bool {
+        self.dragging_window
+            || self.active_slider.is_some()
+            || self.lp_drag_pending.is_some()
+            || self.settings_ui.tool_drag_id.is_some()
+            || self.ui.pressed_id.is_some()
+    }
+
+    pub fn cancel_active_drags(&mut self) {
+        let mut changed = self.ui.pressed_id.take().is_some();
+        if self.dragging_window {
+            self.dragging_window = false;
+            self.win_drag_start_cursor = None;
+            changed = true;
+        }
+        if self.active_slider.take().is_some() {
+            self.media.scrubbing = false;
+            self.overview.dragging_vol = false;
+            changed = true;
+        }
+        if let Some(d) = self.lp_drag_pending.take() {
+            let mut restored = Vec::new();
+            for id in d.orig_ids {
+                if let Some(e) = self.persisted.launchpad.iter().find(|x| x.id == id).cloned() {
+                    restored.push(e);
+                }
+            }
+            if !restored.is_empty() {
+                self.persisted.launchpad = restored;
+            }
+            self.launchpad.drag = None;
+            changed = true;
+        }
+        if self.settings_ui.tool_drag_id.take().is_some() {
+            if !self.tool_drag_orig.is_empty() {
+                self.persisted.settings.tools = std::mem::take(&mut self.tool_drag_orig);
+            }
+            self.settings_ui.tool_drag_moved = false;
+            changed = true;
+        }
+        if changed {
+            self.sync_hit_test();
+            self.schedule_leave_if_needed();
+            self.needs_render = true;
+        }
+    }
+
     fn apply_slider(&mut self, target: SliderTarget, val: f32, commit: bool) {
         match target {
             SliderTarget::MasterVolume => {
                 self.overview.dragging_vol = true;
+                let lvl = clamp_unit_level(val);
                 if let Some(v) = self.overview.volume.as_mut() {
-                    v.level = val / 100.0;
+                    v.level = lvl;
                 }
                 if let Some(v) = self.media.system_vol.as_mut() {
-                    v.level = val / 100.0;
+                    v.level = lvl;
                 }
-                self.handle_action(Action::SetMasterVolume(val));
+                self.handle_action(Action::SetMasterVolume(lvl));
             }
             SliderTarget::MixerApp(id) => {
                 self.handle_action(Action::MixerSetLevel(id, val));
             }
             SliderTarget::MediaSeek => {
-                let dur = self.media.np.as_ref().map(|n| n.duration as f32).unwrap_or(0.0);
+                let dur = self.media.np.as_ref().map(|n| n.duration).unwrap_or(0.0);
+                let ratio = clamp_unit_level(val);
                 self.media.scrubbing = !commit;
-                if dur > 0.0 {
-                    self.media.scrub_ratio = (val / dur).clamp(0.0, 1.0);
-                }
+                self.media.scrub_ratio = ratio;
                 if commit {
-                    self.handle_action(Action::MediaSeek(val));
+                    let secs = seek_seconds_from_slider(ratio, dur);
+                    self.handle_action(Action::MediaSeek(secs as f32));
                 }
             }
             SliderTarget::ConvertQuality => self.convert.quality = val.clamp(10.0, 100.0),
@@ -4516,6 +4595,55 @@ fn slider_value_at(x: f32, rect: Rect, min: f32, max: f32, step: f32) -> f32 {
         ((raw / step).round() * step).clamp(min, max)
     } else {
         raw.clamp(min, max)
+    }
+}
+
+fn clamp_unit_level(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn seek_seconds_from_slider(ratio: f32, duration: f64) -> f64 {
+    if !ratio.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        0.0
+    } else {
+        (ratio.clamp(0.0, 1.0) as f64) * duration
+    }
+}
+
+fn is_pure_ctrl(ctrl: bool, alt: bool) -> bool {
+    ctrl && !alt
+}
+
+#[cfg(test)]
+mod batch1_tests {
+    use super::{clamp_unit_level, is_pure_ctrl, seek_seconds_from_slider};
+
+    #[test]
+    fn unit_level_does_not_divide_by_100() {
+        assert!((clamp_unit_level(0.5) - 0.5).abs() < 1e-6);
+        assert!((clamp_unit_level(1.0) - 1.0).abs() < 1e-6);
+        assert!((clamp_unit_level(f32::NAN) - 0.0).abs() < 1e-6);
+        assert!((clamp_unit_level(-0.2) - 0.0).abs() < 1e-6);
+        assert!((clamp_unit_level(1.5) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn seek_slider_maps_ratio_to_seconds() {
+        assert!((seek_seconds_from_slider(0.5, 180.0) - 90.0).abs() < 1e-4);
+        assert!((seek_seconds_from_slider(1.0, 200.0) - 200.0).abs() < 1e-4);
+        assert!((seek_seconds_from_slider(0.5, 0.0) - 0.0).abs() < 1e-6);
+        assert!((seek_seconds_from_slider(f32::NAN, 180.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn altgr_is_not_treated_as_ctrl() {
+        assert!(is_pure_ctrl(true, false));
+        assert!(!is_pure_ctrl(true, true));
+        assert!(!is_pure_ctrl(false, false));
     }
 }
 
