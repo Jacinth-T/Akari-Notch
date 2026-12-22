@@ -28,26 +28,6 @@ pub struct LyricLine {
 #[derive(Default)]
 pub struct LyricsState {
     cache: Mutex<HashMap<(String, String, u64), Option<Vec<LyricLine>>>>,
-    client: std::sync::OnceLock<Result<reqwest::Client, String>>,
-}
-
-impl LyricsState {
-    fn client(&self) -> Result<&reqwest::Client, String> {
-        self.client
-            .get_or_init(|| {
-                let user_agent = format!(
-                    "AkariNotch/{} (https://github.com/Jacinth-T/Akari-Notch)",
-                    env!("CARGO_PKG_VERSION")
-                );
-                reqwest::Client::builder()
-                    .timeout(TIMEOUT)
-                    .user_agent(user_agent)
-                    .build()
-                    .map_err(|e| format!("network:{e}"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)
-    }
 }
 
 /// Lenient representation of an entry returned by LRCLIB `/api/search`.
@@ -94,7 +74,15 @@ pub async fn lyrics_get(
         return Ok(cached);
     }
 
-    let client = state.client()?;
+    let user_agent = format!(
+        "AkariNotch/{} (https://github.com/Jacinth-T/Akari-Notch)",
+        env!("CARGO_PKG_VERSION")
+    );
+    let client = reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .user_agent(user_agent)
+        .build()
+        .map_err(|e| format!("network:{e}"))?;
 
     let mut url = format!("{SEARCH_URL}?track_name={}", url_encode(&cleaned_title));
     if !cleaned_artist.is_empty() {

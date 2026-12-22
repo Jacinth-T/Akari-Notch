@@ -1,5 +1,6 @@
 //! Display: which monitor the notch sits on and whether it hides during fullscreen.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -12,16 +13,70 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
     MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowRect, IsZoomed,
-    SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNA,
+    SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SW_SHOWNA,
 };
 
 use crate::app_ctx::{AppContext, AppEvent};
 
 const POLL: Duration = Duration::from_millis(400);
+
+thread_local! {
+    static IN_PLACE_HWND: Cell<bool> = const { Cell::new(false) };
+}
+
+struct PlaceGuard;
+
+impl Drop for PlaceGuard {
+    fn drop(&mut self) {
+        IN_PLACE_HWND.with(|f| f.set(false));
+    }
+}
+
+pub fn is_placing() -> bool {
+    IN_PLACE_HWND.with(|f| f.get())
+}
+
+/// Converts a Win32 monitor DPI value to a logical-to-physical scale factor.
+pub fn dpi_to_scale(dpi: u32) -> f32 {
+    if dpi == 0 {
+        1.0
+    } else {
+        (dpi as f32 / 96.0).max(0.5)
+    }
+}
+
+/// Converts logical canvas dimensions (e.g. 760x560) to physical pixels at `scale`.
+pub fn scaled_size(logical_w: f64, logical_h: f64, scale: f64) -> (i32, i32) {
+    let s = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let w = (logical_w * s).round().max(1.0) as i32;
+    let h = (logical_h * s).round().max(1.0) as i32;
+    (w, h)
+}
+
+/// Computes `(x, y, w, h)` in physical pixels centered flush to the top of a monitor.
+pub fn compute_placement(
+    mon_left: i32,
+    mon_top: i32,
+    mon_w: i32,
+    logical_w: f64,
+    logical_h: f64,
+    scale: f64,
+    offset_dip: f64,
+) -> (i32, i32, i32, i32) {
+    let s = if scale.is_finite() { scale.max(0.5) } else { 1.0 };
+    let (w, h) = scaled_size(logical_w, logical_h, s);
+    let free = (mon_w - w).max(0);
+    let shift = if offset_dip.is_finite() {
+        ((offset_dip * s).round() as i32).clamp(-free / 2, free / 2)
+    } else {
+        0
+    };
+    (mon_left + free / 2 + shift, mon_top, w, h)
+}
 
 #[derive(Default)]
 pub struct DisplayState {
@@ -87,7 +142,7 @@ unsafe extern "system" fn enum_monitor_cb(
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;
         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
-        let scale = (dpi_x as f64 / 96.0).max(0.5);
+        let scale = dpi_to_scale(dpi_x) as f64;
         list.push(EnumMonitor {
             name,
             primary,
@@ -123,12 +178,43 @@ pub fn display_monitors() -> Vec<MonitorInfo> {
         .collect()
 }
 
+pub fn set_config(config: Config, state: &DisplayState) {
+    *state.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
+}
+
+/// Returns `(x, y, w, h, scale)` for the configured monitor (primary otherwise).
+pub fn target_placement(
+    state: &DisplayState,
+    logical_w: f64,
+    logical_h: f64,
+) -> Option<(i32, i32, i32, i32, f32)> {
+    let (wanted, offset) = {
+        let c = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        (c.monitor.clone(), c.offset)
+    };
+    let monitors = enumerate_monitors();
+    let target = wanted
+        .and_then(|name| monitors.iter().find(|m| m.name == name))
+        .or_else(|| monitors.iter().find(|m| m.primary))
+        .or_else(|| monitors.first())?;
+    let (x, y, w, h) = compute_placement(
+        target.rect.left,
+        target.rect.top,
+        target.rect.right - target.rect.left,
+        logical_w,
+        logical_h,
+        target.scale,
+        offset,
+    );
+    Some((x, y, w, h, target.scale as f32))
+}
+
 pub fn display_apply(config: Config, ctx: &AppContext) {
     let moved = {
-        let cur = ctx.display.config.lock().unwrap();
+        let cur = ctx.display.config.lock().unwrap_or_else(|e| e.into_inner());
         cur.monitor != config.monitor || cur.offset != config.offset
     };
-    *ctx.display.config.lock().unwrap() = config;
+    set_config(config, &ctx.display);
     if moved {
         if let Some(hwnd) = ctx.hwnd() {
             place_hwnd(hwnd, &ctx.display);
@@ -138,29 +224,28 @@ pub fn display_apply(config: Config, ctx: &AppContext) {
 
 /// Centered and flush at the top of the chosen monitor (primary otherwise).
 pub fn place_hwnd(hwnd: HWND, state: &DisplayState) {
-    let (wanted, offset) = {
-        let c = state.config.lock().unwrap();
-        (c.monitor.clone(), c.offset)
+    if is_placing() {
+        return;
+    }
+    IN_PLACE_HWND.with(|f| f.set(true));
+    let _guard = PlaceGuard;
+
+    let Some((x, y, w, h, _scale)) = target_placement(state, 760.0, 560.0) else {
+        return;
     };
-    let monitors = enumerate_monitors();
-    let target = wanted
-        .and_then(|name| monitors.iter().find(|m| m.name == name))
-        .or_else(|| monitors.iter().find(|m| m.primary))
-        .or_else(|| monitors.first());
-    let Some(m) = target else { return };
 
-    let prev_dpi = unsafe { GetDpiForWindow(hwnd) };
-    let target_dpi = (m.scale * 96.0).round() as u32;
-    let passes = if prev_dpi != 0 && prev_dpi != target_dpi { 2 } else { 1 };
-
-    for _ in 0..passes {
-        let w = (760.0 * m.scale).round() as i32;
-        let h = (560.0 * m.scale).round() as i32;
-        let mon_w = m.rect.right - m.rect.left;
-        let free = (mon_w - w).max(0);
-        let shift = ((offset * m.scale) as i32).clamp(-free / 2, free / 2);
-        let x = m.rect.left + free / 2 + shift;
-        let y = m.rect.top;
+    // Set up to twice so size settles after crossing a DPI boundary.
+    for _ in 0..2 {
+        let mut wr = RECT::default();
+        let have_rect = unsafe { GetWindowRect(hwnd, &mut wr).is_ok() };
+        if have_rect
+            && wr.left == x
+            && wr.top == y
+            && (wr.right - wr.left) == w
+            && (wr.bottom - wr.top) == h
+        {
+            break;
+        }
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -169,7 +254,7 @@ pub fn place_hwnd(hwnd: HWND, state: &DisplayState) {
                 y,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                SWP_NOACTIVATE,
             );
         }
     }
@@ -185,7 +270,7 @@ pub fn set_always_on_top(hwnd: HWND, on_top: bool) {
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
     }
 }
@@ -196,7 +281,7 @@ pub fn monitor_scale_for_hwnd(hwnd: HWND) -> f32 {
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;
         let _ = GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
-        (dpi_x as f32 / 96.0).max(0.5)
+        dpi_to_scale(dpi_x)
     }
 }
 
@@ -281,5 +366,46 @@ fn is_desktop(hwnd: HWND) -> bool {
             class.as_str(),
             "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_placement, dpi_to_scale, scaled_size};
+
+    #[test]
+    fn scaling_and_placement_across_dpi_percentages() {
+        let cases = [
+            (96u32, 1.0f32, 760, 560),
+            (120u32, 1.25f32, 950, 700),
+            (144u32, 1.5f32, 1140, 840),
+            (192u32, 2.0f32, 1520, 1120),
+        ];
+        for (dpi, expected_scale, expected_w, expected_h) in cases {
+            let scale = dpi_to_scale(dpi);
+            assert!((scale - expected_scale).abs() < 1e-6);
+            assert_eq!(scaled_size(760.0, 560.0, scale as f64), (expected_w, expected_h));
+
+            // Centered on a 1920px-wide primary monitor.
+            let (x, y, w, h) = compute_placement(0, 0, 1920, 760.0, 560.0, scale as f64, 0.0);
+            assert_eq!((w, h), (expected_w, expected_h));
+            assert_eq!(x, (1920 - expected_w) / 2);
+            assert_eq!(y, 0);
+
+            // Clamped offset on a secondary monitor positioned at x = -1920.
+            let (sx, sy, sw, sh) =
+                compute_placement(-1920, 100, 1920, 760.0, 560.0, scale as f64, 9999.0);
+            let free = 1920 - expected_w;
+            assert_eq!((sw, sh), (expected_w, expected_h));
+            assert_eq!(sx, -1920 + free / 2 + free / 2);
+            assert_eq!(sy, 100);
+        }
+
+        assert!((dpi_to_scale(0) - 1.0).abs() < 1e-6);
+        assert_eq!(scaled_size(760.0, 560.0, f64::NAN), (760, 560));
+        assert_eq!(
+            compute_placement(1920, 0, 2560, 760.0, 560.0, 1.0, f64::NAN),
+            (1920 + (2560 - 760) / 2, 0, 760, 560)
+        );
     }
 }

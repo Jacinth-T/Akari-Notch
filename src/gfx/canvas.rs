@@ -109,17 +109,6 @@ impl Rect {
     pub fn inset(&self, dx: f32, dy: f32) -> Self {
         Self::new(self.x + dx, self.y + dy, (self.w - dx * 2.0).max(0.0), (self.h - dy * 2.0).max(0.0))
     }
-    pub fn intersect(&self, other: Rect) -> Option<Self> {
-        let x0 = self.x.max(other.x);
-        let y0 = self.y.max(other.y);
-        let x1 = self.right().min(other.right());
-        let y1 = self.bottom().min(other.bottom());
-        if x1 > x0 && y1 > y0 {
-            Some(Self::new(x0, y0, x1 - x0, y1 - y0))
-        } else {
-            None
-        }
-    }
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
@@ -133,16 +122,6 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct NotchShadowCache {
-    pub key: (i32, i32, i32, i32, i32), // (w*2, h*2, r*2, ear*2, scale*100)
-    pub bitmap: ID2D1Bitmap1,
-    pub ox: f32,
-    pub oy: f32,
-    pub lw: f32,
-    pub lh: f32,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align { Left, Center, Right }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +133,6 @@ pub struct Canvas<'a> {
     pub fonts: &'a mut FontManager,
     pub icons: &'a mut IconCache,
     pub images: &'a mut ImageCache,
-    pub notch_shadow: &'a mut Option<NotchShadowCache>,
     pub scale: f32,
     pub w: f32,
     pub h: f32,
@@ -172,7 +150,6 @@ impl<'a> Canvas<'a> {
         fonts: &'a mut FontManager,
         icons: &'a mut IconCache,
         images: &'a mut ImageCache,
-        notch_shadow: &'a mut Option<NotchShadowCache>,
         scale: f32,
         w: f32,
         h: f32,
@@ -184,7 +161,6 @@ impl<'a> Canvas<'a> {
             fonts,
             icons,
             images,
-            notch_shadow,
             scale,
             w,
             h,
@@ -616,86 +592,13 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Draws the exact black notch silhouette with top concave ears + optional elevated drop shadow (cached per geometry).
-    pub fn draw_notch_shape(&mut self, body: Rect, r: f32, ear: f32, shadow_opacity: f32) {
+    /// Draws the exact black notch silhouette with top concave ears + optional elevated drop shadow.
+    pub fn draw_notch_shape(&self, body: Rect, r: f32, ear: f32, shadow_opacity: f32) {
         let Some(geom) = self.make_notch_geom(body, r, ear) else { return };
-        if shadow_opacity > 0.01 && self.layer_depth == 0 {
-            let key = (
-                (body.w * 2.0).round() as i32,
-                (body.h * 2.0).round() as i32,
-                (r * 2.0).round() as i32,
-                (ear * 2.0).round() as i32,
-                (self.scale * 100.0).round() as i32,
-            );
-            let cache_hit = self.notch_shadow.as_ref().is_some_and(|c| c.key == key);
-            if !cache_hit {
-                let pad = (16.0_f32 * 3.0).ceil() + ear.max(0.0);
-                let top_extra = 2.0_f32;
-                let bot_extra = 18.0_f32;
-                let lw = (body.w + pad * 2.0).max(1.0);
-                let lh = (body.h + top_extra + pad + bot_extra).max(1.0);
-                let pw = (lw * self.scale).ceil().max(1.0) as u32;
-                let ph = (lh * self.scale).ceil().max(1.0) as u32;
-                let ox = -pad;
-                let oy = -top_extra;
-                unsafe {
-                    let props = D2D1_BITMAP_PROPERTIES1 {
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                        },
-                        dpiX: 96.0 * self.scale,
-                        dpiY: 96.0 * self.scale,
-                        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
-                        ..Default::default()
-                    };
-                    if let Ok(cache_bmp) = self.dc.CreateBitmap(
-                        windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: pw, height: ph },
-                        None,
-                        0,
-                        &props,
-                    ) {
-                        let prev_target = self.dc.GetTarget().ok();
-                        let mut prev_xf = Matrix3x2::identity();
-                        self.dc.GetTransform(&mut prev_xf);
-                        let saved_ops = self.opacity_stack.clone();
-                        self.opacity_stack = vec![1.0];
-
-                        self.dc.SetTarget(&cache_bmp);
-                        self.dc.SetTransform(&Matrix3x2::translation(-(body.x + ox), -(body.y + oy)));
-                        self.dc.Clear(Some(&Color::TRANSPARENT.to_d2d()));
-                        // Soft floating shadow matching CSS `0 18px 40px -10px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35)`.
-                        self.draw_geom_shadow(&geom, body, ear, 0.0, 14.0, 16.0, Color::rgba(0, 0, 0, 0.65));
-                        self.draw_geom_shadow(&geom, body, ear, 0.0, 4.0, 6.0, Color::rgba(0, 0, 0, 0.35));
-
-                        self.dc.SetTarget(prev_target.as_ref());
-                        self.dc.SetTransform(&prev_xf);
-                        self.opacity_stack = saved_ops;
-                        *self.notch_shadow = Some(NotchShadowCache {
-                            key,
-                            bitmap: cache_bmp,
-                            ox,
-                            oy,
-                            lw,
-                            lh,
-                        });
-                    }
-                }
-            }
-            if let Some(c) = self.notch_shadow.as_ref() {
-                let op = (self.current_opacity() * shadow_opacity).clamp(0.0, 1.0);
-                let dest = Rect::new(body.x + c.ox, body.y + c.oy, c.lw, c.lh);
-                unsafe {
-                    self.dc.DrawBitmap(
-                        &c.bitmap,
-                        Some(&dest.to_d2d()),
-                        op,
-                        D2D1_INTERPOLATION_MODE_LINEAR,
-                        None,
-                        None,
-                    );
-                }
-            }
+        if shadow_opacity > 0.01 {
+            // Soft floating shadow matching CSS `0 18px 40px -10px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35)`.
+            self.draw_geom_shadow(&geom, body, ear, 0.0, 14.0, 16.0, Color::rgba(0, 0, 0, 0.65 * shadow_opacity));
+            self.draw_geom_shadow(&geom, body, ear, 0.0, 4.0, 6.0, Color::rgba(0, 0, 0, 0.35 * shadow_opacity));
         }
         let Some(b) = self.set_brush(Color::BLACK) else { return };
         unsafe { self.dc.FillGeometry(&geom, b, None); }

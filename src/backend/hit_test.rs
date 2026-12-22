@@ -93,6 +93,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
         .spawn(move || {
             let mut last_inside: Option<bool> = None;
             let mut last_ignore: Option<bool> = None;
+            let mut last_scale: Option<f64> = None;
             let mut was_down = false;
             let mut drag_from: Option<(f64, f64)> = None;
             let mut drag_active = false;
@@ -116,9 +117,13 @@ pub fn spawn(ctx: Arc<AppContext>) {
                     }
                 }
                 let scale = monitor_scale_for_hwnd(hwnd) as f64;
+                if last_scale.is_none_or(|prev| (scale - prev).abs() >= 0.001) {
+                    last_scale = Some(scale);
+                    last_ignore = None;
+                }
                 let x = (pt.x - wr.left) as f64 / scale;
                 let y = (pt.y - wr.top) as f64 / scale;
-                let rect = *state.rect.lock().unwrap();
+                let rect = *state.rect.lock().unwrap_or_else(|e| e.into_inner());
                 let dragging =
                     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
                 let passthrough = state.passthrough.load(Ordering::Relaxed);
@@ -165,7 +170,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
                 was_down = dragging;
 
                 let inside = if drag_active { rect.grown() } else { rect }.contains(x, y);
-                let ignore = !inside && !*state.pinned.lock().unwrap();
+                let ignore = !inside && !*state.pinned.lock().unwrap_or_else(|e| e.into_inner());
 
                 if last_ignore != Some(ignore) {
                     set_ignore_cursor_events(hwnd, ignore);

@@ -93,6 +93,7 @@ pub struct App {
     pub tool_drag_origin_y: f32,
     pub saved_foreground: Option<HWND>,
     pub has_kb_focus: bool,
+    pub cursor_inside: bool,
 
     // Periodic poll timestamps
     pub last_sys_poll: Instant,
@@ -217,6 +218,7 @@ impl App {
             tool_drag_origin_y: 0.0,
             saved_foreground: None,
             has_kb_focus: false,
+            cursor_inside: false,
             last_sys_poll: now - Duration::from_secs(10),
             last_privacy_poll: now - Duration::from_secs(10),
             last_fps_poll: now - Duration::from_secs(10),
@@ -493,7 +495,32 @@ impl App {
 
     // ---------- Notch Open/Close State Machine ----------
 
-    pub fn open_notch(&mut self, tab: Option<&str>, by_drag: bool) {
+    fn has_interaction_hold(&self) -> bool {
+        self.drag_hovering
+            || self.select_popup.is_some()
+            || self.context_menu.is_some()
+            || self.dragging_window
+            || self.active_slider.is_some()
+            || self.lp_drag_pending.is_some()
+            || self.settings_ui.tool_drag_id.is_some()
+    }
+
+    fn may_auto_close(&self) -> bool {
+        let editing = self.has_kb_focus && self.ui.focused_input.is_some();
+        !self.pinned && !self.has_interaction_hold() && !editing
+    }
+
+    fn schedule_leave_if_needed(&mut self) {
+        if !self.cursor_inside
+            && !self.has_kb_focus
+            && self.status == NotchStatus::Open
+            && self.may_auto_close()
+        {
+            self.leave_close_due = Some(Instant::now() + LEAVE_GRACE);
+        }
+    }
+
+    pub fn open_notch(&mut self, tab: Option<&str>, by_drag: bool, take_focus: bool) {
         if self.persisted.focus_mode && tab.is_none() && !by_drag {
             return;
         }
@@ -519,15 +546,18 @@ impl App {
         self.leave_close_due = None;
         self.opened_by_drag = by_drag;
         self.update_shape_targets(false);
-        self.on_tab_entered();
-        if self.active_tab == "apps" {
-            self.focus_input(Some("apps:q".into()));
+        self.on_tab_entered(take_focus);
+        if take_focus {
+            self.set_keyboard_focus(true);
+            if self.active_tab == "apps" {
+                self.focus_input(Some("apps:q".into()));
+            }
         }
         self.sync_hit_test();
     }
 
     pub fn close_notch(&mut self, force: bool) {
-        if !force && (self.pinned || self.drag_hovering || self.select_popup.is_some() || self.context_menu.is_some()) {
+        if !force && (self.pinned || self.has_interaction_hold()) {
             return;
         }
         if force {
@@ -562,13 +592,13 @@ impl App {
         self.sticky_min_h = None;
         self.focus_input(None);
         if self.status == NotchStatus::Open {
-            self.on_tab_entered();
+            self.on_tab_entered(self.has_kb_focus);
             self.update_shape_targets(false);
         }
         self.needs_render = true;
     }
 
-    fn on_tab_entered(&mut self) {
+    fn on_tab_entered(&mut self, take_focus: bool) {
         match self.active_tab.as_str() {
             "overview" => {
                 self.poll_controls();
@@ -606,7 +636,9 @@ impl App {
                 let bad = apps::check_added_apps(&self.ctx.apps);
                 self.apps.unavailable_ids = bad.into_iter().collect();
                 self.refresh_apps_list();
-                self.focus_input(Some("apps:q".into()));
+                if take_focus {
+                    self.focus_input(Some("apps:q".into()));
+                }
             }
             "settings" => {
                 self.settings_ui.autostart = autostart::is_enabled();
@@ -624,32 +656,57 @@ impl App {
 
     pub fn focus_input(&mut self, id: Option<String>) {
         if self.ui.focused_input != id {
+            let had_input = self.ui.focused_input.is_some();
             self.ui.focused_input = id.clone();
             self.ui.caret_blink_on = true;
             self.caret_blink_at = Instant::now();
-            self.set_keyboard_focus(id.is_some());
+            if id.is_some() && self.status == NotchStatus::Open {
+                self.set_keyboard_focus(true);
+            } else if had_input && id.is_none() {
+                // Keep window keyboard focus until the notch closes (matching main);
+                // only schedule a leave close if the cursor is outside and focus is gone.
+                self.schedule_leave_if_needed();
+            }
             self.needs_render = true;
         }
     }
 
-    pub fn set_keyboard_focus(&mut self, want: bool) {
-        if self.has_kb_focus == want {
-            return;
+    fn set_noactivate_style(hwnd: HWND, noactivate: bool) {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+            };
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let bit = WS_EX_NOACTIVATE.0 as isize;
+            let want = if noactivate { ex | bit } else { ex & !bit };
+            if want != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
+            }
         }
+    }
+
+    pub fn set_keyboard_focus(&mut self, want: bool) {
         let Some(hwnd) = self.ctx.hwnd() else { return };
         unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
             use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
             if want {
+                if self.has_kb_focus && GetForegroundWindow() == hwnd {
+                    return;
+                }
                 let prev = GetForegroundWindow();
                 if prev != hwnd && !prev.is_invalid() {
                     self.saved_foreground = Some(prev);
                 }
+                Self::set_noactivate_style(hwnd, false);
                 let _ = SetForegroundWindow(hwnd);
+                let _ = SetFocus(Some(hwnd));
                 self.has_kb_focus = true;
             } else {
                 self.has_kb_focus = false;
+                Self::set_noactivate_style(hwnd, true);
                 if let Some(prev) = self.saved_foreground.take() {
-                    if !prev.is_invalid() {
+                    if !prev.is_invalid() && GetForegroundWindow() == hwnd {
                         let _ = SetForegroundWindow(prev);
                     }
                 }
@@ -775,7 +832,7 @@ impl App {
                     } else {
                         self.active_tab.clone()
                     };
-                    self.open_notch(Some(&target), true);
+                    self.open_notch(Some(&target), true, false);
                 } else if self.opened_by_drag && !self.pinned {
                     self.leave_close_due = Some(Instant::now() + LEAVE_GRACE);
                 }
@@ -791,7 +848,7 @@ impl App {
                     } else {
                         "convert".into()
                     };
-                    self.open_notch(Some(&target), true);
+                    self.open_notch(Some(&target), true, false);
                     self.ingest_paths(paths);
                 }
                 self.needs_render = true;
@@ -819,6 +876,7 @@ impl App {
                 if self.persisted.focus_mode {
                     return;
                 }
+                self.cursor_inside = inside;
                 if inside {
                     self.leave_close_due = None;
                     if self.status == NotchStatus::Closed {
@@ -836,7 +894,7 @@ impl App {
                     if self.status == NotchStatus::Peek {
                         self.status = NotchStatus::Closed;
                         self.update_shape_targets(false);
-                    } else if self.status == NotchStatus::Open && !self.pinned && !self.drag_hovering && self.select_popup.is_none() && self.context_menu.is_none() {
+                    } else if self.status == NotchStatus::Open && self.may_auto_close() {
                         self.leave_close_due = Some(Instant::now() + LEAVE_GRACE);
                     }
                 }
@@ -889,7 +947,7 @@ impl App {
                     self.persisted.focus_mode = false;
                     self.save_persisted();
                 }
-                self.open_notch(tab.as_deref(), false);
+                self.open_notch(tab.as_deref(), false, true);
             }
             AppEvent::Shortcut => {
                 if self.status == NotchStatus::Open {
@@ -899,7 +957,7 @@ impl App {
                         self.persisted.focus_mode = false;
                         self.save_persisted();
                     }
-                    self.open_notch(None, false);
+                    self.open_notch(None, false, true);
                 }
             }
             AppEvent::TrayAutostart(on) => {
@@ -915,9 +973,15 @@ impl App {
 
     pub fn on_deactivate(&mut self) {
         self.has_kb_focus = false;
-        self.ui.focused_input = None;
-        if self.status == NotchStatus::Open && !self.pinned && !self.drag_hovering {
-            self.close_notch(false);
+        self.saved_foreground = None;
+        if let Some(hwnd) = self.ctx.hwnd() {
+            Self::set_noactivate_style(hwnd, true);
+        }
+        if !self.pinned && !self.has_interaction_hold() {
+            self.ui.focused_input = None;
+            if self.status == NotchStatus::Open {
+                self.close_notch(false);
+            }
         }
     }
 
@@ -928,12 +992,15 @@ impl App {
         match action {
             Action::NotchClick => {
                 if self.status != NotchStatus::Open {
-                    self.open_notch(None, false);
+                    self.open_notch(None, false, true);
                 }
             }
             Action::TogglePin => {
                 self.pinned = !self.pinned;
                 self.sync_hit_test();
+                if !self.pinned {
+                    self.schedule_leave_if_needed();
+                }
             }
             Action::EnterFocusMode => {
                 self.persisted.focus_mode = true;
@@ -2389,6 +2456,9 @@ impl App {
     pub fn handle_pointer_down(&mut self, x: f32, y: f32) {
         self.ui.mx = x;
         self.ui.my = y;
+        if self.status == NotchStatus::Open {
+            self.set_keyboard_focus(true);
+        }
         let top = self.ui.hit_test_top(x, y).cloned();
 
         // Dismiss open select/context popups when clicking outside them (layer < 2)
@@ -2473,6 +2543,7 @@ impl App {
             self.win_drag_start_cursor = None;
             self.save_persisted();
             self.sync_hit_test();
+            self.schedule_leave_if_needed();
             return;
         }
         if let Some((_, _, _, _, _, target)) = self.active_slider.take() {
@@ -2482,6 +2553,7 @@ impl App {
             }
             self.overview.dragging_vol = false;
             self.sync_hit_test();
+            self.schedule_leave_if_needed();
             return;
         }
         if let Some(drag) = self.lp_drag_pending.take() {
@@ -2489,6 +2561,7 @@ impl App {
             if drag.active {
                 self.launchpad.just_dragged = true;
                 self.save_persisted();
+                self.schedule_leave_if_needed();
             } else {
                 self.handle_action(Action::LpLaunch(drag.id));
             }
@@ -2500,6 +2573,7 @@ impl App {
                 self.sync_settings_side_effects();
             }
             self.settings_ui.tool_drag_moved = false;
+            self.schedule_leave_if_needed();
             return;
         }
 
@@ -3022,13 +3096,15 @@ impl App {
         if let Some(due) = self.hover_open_due {
             if now >= due {
                 self.hover_open_due = None;
-                self.open_notch(None, false);
+                self.open_notch(None, false, false);
             }
         }
         if let Some(due) = self.leave_close_due {
             if now >= due {
                 self.leave_close_due = None;
-                self.close_notch(false);
+                if self.may_auto_close() {
+                    self.close_notch(false);
+                }
             }
         }
 
@@ -3203,7 +3279,7 @@ impl App {
                 let a = &self.persisted.settings.alarm;
                 audio_alarm::play_alarm(a.sound, a.volume, a.duration);
                 self.save_persisted();
-                self.open_notch(Some("timer"), false);
+                self.open_notch(Some("timer"), false, false);
             } else {
                 let sec = ((ends - now) / 1000) as i64;
                 if sec != self.last_timer_sec {

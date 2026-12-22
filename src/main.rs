@@ -11,28 +11,28 @@ mod state;
 mod ui;
 mod views;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, RegisterHotKey, ReleaseCapture, SetCapture, UnregisterHotKey, MOD_ALT,
-    MOD_CONTROL, MOD_NOREPEAT, VK_CONTROL, VK_MENU, VK_SHIFT, VK_SPACE,
+    GetKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_CONTROL,
+    VK_MENU, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-    LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_DBLCLKS, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MSG,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
+    KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, CS_DBLCLKS, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM,
+    IDC_SIZEALL, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CHAR,
+    WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -62,6 +62,7 @@ struct WindowState {
 
 thread_local! {
     static WIN_STATE: RefCell<Option<WindowState>> = const { RefCell::new(None) };
+    static PENDING_DPI_SCALE: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 fn install_panic_hook() {
@@ -193,6 +194,23 @@ fn main() {
     let (tx, rx) = mpsc::channel::<AppEvent>();
     let ctx = AppContext::new(tx);
 
+    // Load persisted display settings before creating the window so it starts on the
+    // configured monitor at that monitor's DPI.
+    let mut app = App::new(ctx.clone());
+    display::set_config(
+        display::Config {
+            hide_fullscreen: app.persisted.settings.display.visibility
+                == crate::state::VisibilityMode::HideFullscreen,
+            monitor: app.persisted.settings.display.monitor.clone(),
+            offset: app.persisted.settings.display.offset,
+            gaming: app.persisted.settings.gaming.mode != crate::state::GamingMode::Off,
+        },
+        &ctx.display,
+    );
+    let (init_x, init_y, init_w, init_h, _init_scale) =
+        display::target_placement(&ctx.display, LOGICAL_W as f64, LOGICAL_H as f64)
+            .unwrap_or((0, 0, LOGICAL_W as i32, LOGICAL_H as i32, 1.0));
+
     let hwnd = unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("AkariNotchWindow");
@@ -216,10 +234,10 @@ fn main() {
             class_name,
             w!("Akari Notch"),
             WS_POPUP,
-            0,
-            0,
-            LOGICAL_W as i32,
-            LOGICAL_H as i32,
+            init_x,
+            init_y,
+            init_w,
+            init_h,
             None,
             None,
             Some(hinst.into()),
@@ -229,14 +247,9 @@ fn main() {
     };
 
     ctx.set_hwnd(hwnd);
-
-    // Load App and apply saved monitor/display config BEFORE sizing/initializing Direct2D,
-    // so dual-monitor DPI differences (e.g. 125% primary + 100% secondary) never stick.
-    let mut app = App::new(ctx.clone());
-    app.sync_display_config();
     display::place_hwnd(hwnd, &ctx.display);
     let scale = display::monitor_scale_for_hwnd(hwnd);
-    let gfx = GfxDevice::new_for_window(hwnd, scale).expect("init Direct2D/DirectComposition");
+    let mut gfx = GfxDevice::new_for_window(hwnd, scale).expect("init Direct2D/DirectComposition");
     let tray = tray::Tray::install(hwnd);
     drop_target::register(hwnd, ctx.clone());
 
@@ -252,6 +265,8 @@ fn main() {
     }
 
     app.startup_sync();
+    let _ = PENDING_DPI_SCALE.with(|p| p.take());
+    let _ = gfx.set_scale(display::monitor_scale_for_hwnd(hwnd));
     autostart::enable_once(&ctx.app_data_dir);
 
     let mut tray_mut = tray;
@@ -277,7 +292,7 @@ fn main() {
     apps::spawn(ctx.clone());
 
     // Initial frame
-    render_and_schedule(hwnd, 0.0, true);
+    render_and_schedule(hwnd, 0.016);
 
     // Win32 message loop
     unsafe {
@@ -300,17 +315,39 @@ fn main() {
     }
 }
 
-fn render_and_schedule(hwnd: HWND, dt: f32, vsync: bool) {
+fn render_and_schedule(hwnd: HWND, dt: f32) {
     let mut should_quit = false;
     WIN_STATE.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else { return };
         let Some(st) = borrow.as_mut() else { return };
 
-        // Self-heal if monitor DPI ever drifted from the swapchain scale.
-        let actual_scale = display::monitor_scale_for_hwnd(hwnd);
-        if (st.gfx.scale - actual_scale).abs() > 0.001 {
-            let _ = st.gfx.set_scale(actual_scale);
-            display::place_hwnd(hwnd, &st.app.ctx.display);
+        let dpi_dirty = PENDING_DPI_SCALE.with(|p| p.take()).is_some();
+        let target_scale = display::monitor_scale_for_hwnd(hwnd);
+        if dpi_dirty || (st.gfx.scale - target_scale).abs() >= 0.001 {
+            let _ = st.gfx.set_scale(target_scale);
+            if !display::is_placing() {
+                let (want_w, want_h) =
+                    display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, target_scale as f64);
+                let mut wr = RECT::default();
+                let need_resize = unsafe {
+                    GetWindowRect(hwnd, &mut wr).is_ok()
+                        && ((wr.right - wr.left) != want_w || (wr.bottom - wr.top) != want_h)
+                };
+                if need_resize {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            want_w,
+                            want_h,
+                            SWP_NOMOVE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+            st.app.ctx.hit_test.refresh();
             st.app.needs_render = true;
         }
 
@@ -323,10 +360,11 @@ fn render_and_schedule(hwnd: HWND, dt: f32, vsync: bool) {
         if st.app.needs_render || anim {
             st.app.needs_render = false;
             let mut ui = std::mem::take(&mut st.app.ui);
-            let _ = st.gfx.render(vsync, |canvas| {
+            let _ = st.gfx.render(|canvas| {
                 views::draw_notch(canvas, &mut ui, &mut st.app);
             });
             st.app.ui = ui;
+            // Push the newly rendered animated hit rect immediately so hit_test tracks it.
             st.app.sync_hit_test();
         }
         if anim && !st.anim_running {
@@ -372,7 +410,7 @@ fn drain_events(hwnd: HWND) {
             }
         }
     });
-    render_and_schedule(hwnd, 0.0, false);
+    render_and_schedule(hwnd, 0.016);
 }
 
 fn dip_xy(lparam: LPARAM, scale: f32) -> (f32, f32) {
@@ -413,7 +451,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -437,7 +475,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.0, false);
+                render_and_schedule(hwnd, 0.016);
             }
             LRESULT(0)
         }
@@ -450,28 +488,22 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
-            let mut need_capture = false;
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
                         st.app.handle_pointer_down(x, y);
-                        need_capture = st.app.needs_mouse_capture();
                     }
                 }
             });
-            if need_capture {
-                SetCapture(hwnd);
-            }
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
@@ -480,20 +512,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
-            LRESULT(0)
-        }
-        WM_CAPTURECHANGED => {
-            if lparam.0 != hwnd.0 as isize {
-                WIN_STATE.with(|cell| {
-                    if let Ok(mut b) = cell.try_borrow_mut() {
-                        if let Some(st) = b.as_mut() {
-                            st.app.cancel_active_drags();
-                        }
-                    }
-                });
-                render_and_schedule(hwnd, 0.0, false);
-            }
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -505,7 +524,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -523,7 +542,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_MOUSEHWHEEL => {
@@ -541,27 +560,21 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let ctrl = key_down(VK_CONTROL.0 as i32);
             let shift = key_down(VK_SHIFT.0 as i32);
             let alt = key_down(VK_MENU.0 as i32);
-            let vk = wparam.0 as u32;
-            let is_sys = msg == WM_SYSKEYDOWN;
-            let handled_sys = is_sys && alt && (vk == 0x25 || vk == 0x27); // Alt+Left/Right
-            if is_sys && !handled_sys {
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
-            }
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
-                        st.app.handle_key(vk, ctrl, shift, alt);
+                        st.app.handle_key(wparam.0 as u32, ctrl, shift, alt);
                     }
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            render_and_schedule(hwnd, 0.016);
             LRESULT(0)
         }
         WM_CHAR => {
@@ -573,7 +586,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.0, false);
+                render_and_schedule(hwnd, 0.016);
             }
             LRESULT(0)
         }
@@ -586,41 +599,51 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.0, false);
+                render_and_schedule(hwnd, 0.016);
             }
             LRESULT(0)
         }
         WM_DPICHANGED => {
-            let dpi = (wparam.0 & 0xFFFF) as f32;
-            let scale = (dpi / 96.0).max(0.5);
-            let suggested = if lparam.0 != 0 {
-                Some(*(lparam.0 as *const windows::Win32::Foundation::RECT))
-            } else {
-                None
-            };
+            let scale = display::dpi_to_scale((wparam.0 & 0xFFFF) as u32);
+            let mut applied = false;
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
+                        applied = true;
                         let _ = st.gfx.set_scale(scale);
-                        if let Some(sr) = suggested {
-                            let w = (LOGICAL_W * scale).round() as i32;
-                            let h = (LOGICAL_H * scale).round() as i32;
-                            let _ = SetWindowPos(
-                                hwnd,
-                                Some(HWND_TOPMOST),
-                                sr.left,
-                                sr.top,
-                                w,
-                                h,
-                                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                            );
+                        if !display::is_placing() {
+                            if lparam.0 != 0 {
+                                let sr = *(lparam.0 as *const RECT);
+                                let (w, h) = display::scaled_size(
+                                    LOGICAL_W as f64,
+                                    LOGICAL_H as f64,
+                                    scale as f64,
+                                );
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    Some(HWND_TOPMOST),
+                                    sr.left,
+                                    sr.top,
+                                    w,
+                                    h,
+                                    SWP_NOACTIVATE,
+                                );
+                            } else {
+                                display::place_hwnd(hwnd, &st.app.ctx.display);
+                            }
                         }
-                        display::place_hwnd(hwnd, &st.app.ctx.display);
+                        st.app.ctx.hit_test.refresh();
                         st.app.needs_render = true;
+                    } else {
+                        PENDING_DPI_SCALE.with(|p| p.set(Some(scale)));
                     }
+                } else {
+                    PENDING_DPI_SCALE.with(|p| p.set(Some(scale)));
                 }
             });
-            render_and_schedule(hwnd, 0.0, false);
+            if applied {
+                render_and_schedule(hwnd, 0.0);
+            }
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -656,7 +679,7 @@ unsafe extern "system" fn wnd_proc(
                     }
                     0.016
                 });
-                render_and_schedule(hwnd, dt, true);
+                render_and_schedule(hwnd, dt);
             } else if id == TIMER_PERIODIC {
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
@@ -665,7 +688,7 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 });
-                render_and_schedule(hwnd, 0.0, false);
+                render_and_schedule(hwnd, 0.0);
             }
             LRESULT(0)
         }

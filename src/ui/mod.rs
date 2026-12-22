@@ -231,7 +231,6 @@ pub struct ScrollZone {
 pub struct UiFrame {
     pub hits: Vec<HitZone>,
     pub scrolls: Vec<ScrollZone>,
-    pub clip_stack: Vec<Rect>,
     pub hovered_id: Option<String>,
     pub pressed_id: Option<String>,
     pub focused_input: Option<String>,
@@ -248,7 +247,6 @@ impl Default for UiFrame {
         Self {
             hits: Vec::new(),
             scrolls: Vec::new(),
-            clip_stack: Vec::new(),
             hovered_id: None,
             pressed_id: None,
             focused_input: None,
@@ -266,36 +264,14 @@ impl UiFrame {
     pub fn begin_frame(&mut self) {
         self.hits.clear();
         self.scrolls.clear();
-        self.clip_stack.clear();
     }
 
-    pub fn push_clip(&mut self, rect: Rect) {
-        let next = match self.clip_stack.last().copied() {
-            Some(prev) => prev.intersect(rect).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)),
-            None => rect,
-        };
-        self.clip_stack.push(next);
-    }
-
-    pub fn pop_clip(&mut self) {
-        self.clip_stack.pop();
-    }
-
-    fn clip_rect(&self, rect: Rect) -> Option<Rect> {
-        match self.clip_stack.last().copied() {
-            Some(c) => rect.intersect(c),
-            None => Some(rect),
-        }
-    }
-
-    pub fn push_hit(&mut self, mut zone: HitZone) {
-        let Some(cr) = self.clip_rect(zone.rect) else { return };
-        zone.rect = cr;
+    pub fn push_hit(&mut self, zone: HitZone) {
         self.hits.push(zone);
     }
 
     pub fn click(&mut self, id: impl Into<String>, rect: Rect, action: Action) {
-        self.push_hit(HitZone {
+        self.hits.push(HitZone {
             id: id.into(),
             rect,
             kind: HitKind::Click(action),
@@ -307,7 +283,7 @@ impl UiFrame {
     }
 
     pub fn click_tip(&mut self, id: impl Into<String>, rect: Rect, action: Action, tip: impl Into<String>) {
-        self.push_hit(HitZone {
+        self.hits.push(HitZone {
             id: id.into(),
             rect,
             kind: HitKind::Click(action),
@@ -319,7 +295,7 @@ impl UiFrame {
     }
 
     pub fn click_layer(&mut self, id: impl Into<String>, rect: Rect, action: Action, layer: u8) {
-        self.push_hit(HitZone {
+        self.hits.push(HitZone {
             id: id.into(),
             rect,
             kind: HitKind::Click(action),
@@ -332,7 +308,7 @@ impl UiFrame {
 
     pub fn input_hit(&mut self, id: impl Into<String>, rect: Rect, layer: u8) {
         let id_s = id.into();
-        self.push_hit(HitZone {
+        self.hits.push(HitZone {
             id: format!("in:{id_s}"),
             rect,
             kind: HitKind::Click(Action::FocusInput(id_s)),

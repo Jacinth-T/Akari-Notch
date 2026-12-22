@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-use crate::gfx::canvas::{Canvas, NotchShadowCache};
+use crate::gfx::canvas::Canvas;
 use crate::gfx::fonts::FontManager;
 use crate::gfx::icons::IconCache;
 use crate::gfx::images::ImageCache;
@@ -44,7 +44,6 @@ pub struct GfxDevice {
     pub fonts: FontManager,
     pub icons: IconCache,
     pub images: ImageCache,
-    notch_shadow: Option<NotchShadowCache>,
     // Present only in windowed mode (None for headless PNG rendering).
     dcomp_device: Option<IDCompositionDevice>,
     _dcomp_target: Option<IDCompositionTarget>,
@@ -64,8 +63,10 @@ impl GfxDevice {
             let dxgi_adapter = dxgi_device.GetAdapter()?;
             let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent()?;
 
-            let pixel_w = (LOGICAL_W * scale).round().max(1.0) as u32;
-            let pixel_h = (LOGICAL_H * scale).round().max(1.0) as u32;
+            let (pw, ph) =
+                crate::backend::display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, scale as f64);
+            let pixel_w = pw.max(1) as u32;
+            let pixel_h = ph.max(1) as u32;
 
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: pixel_w,
@@ -161,6 +162,8 @@ impl GfxDevice {
             let icons = IconCache::new(d2d_factory.clone());
             let images = ImageCache::new(dc.clone());
 
+            let (pw, ph) =
+                crate::backend::display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, scale as f64);
             Ok(Self {
                 d3d,
                 d2d_factory,
@@ -169,15 +172,14 @@ impl GfxDevice {
                 fonts,
                 icons,
                 images,
-                notch_shadow: None,
                 dcomp_device: None,
                 _dcomp_target: None,
                 _dcomp_visual: None,
                 swap_chain: None,
                 target_bmp: None,
                 scale,
-                pixel_w: (LOGICAL_W * scale).round().max(1.0) as u32,
-                pixel_h: (LOGICAL_H * scale).round().max(1.0) as u32,
+                pixel_w: pw.max(1) as u32,
+                pixel_h: ph.max(1) as u32,
             })
         }
     }
@@ -202,16 +204,21 @@ impl GfxDevice {
     }
 
     pub fn set_scale(&mut self, scale: f32) -> windows::core::Result<()> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Ok(());
+        }
+        let scale = scale.max(0.5);
         if (self.scale - scale).abs() < 0.001 {
             return Ok(());
         }
         self.scale = scale;
-        let pixel_w = (LOGICAL_W * scale).round().max(1.0) as u32;
-        let pixel_h = (LOGICAL_H * scale).round().max(1.0) as u32;
+        let (pw, ph) =
+            crate::backend::display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, scale as f64);
+        let pixel_w = pw.max(1) as u32;
+        let pixel_h = ph.max(1) as u32;
         unsafe {
             self.dc.SetTarget(None);
             self.target_bmp = None;
-            self.notch_shadow = None;
             if let Some(sc) = &self.swap_chain {
                 sc.ResizeBuffers(2, pixel_w, pixel_h, DXGI_FORMAT_B8G8R8A8_UNORM, Default::default())?;
                 self.target_bmp = Some(Self::make_target_bitmap(&self.dc, sc, scale)?);
@@ -223,7 +230,7 @@ impl GfxDevice {
         Ok(())
     }
 
-    pub fn render<F>(&mut self, vsync: bool, draw: F) -> windows::core::Result<()>
+    pub fn render<F>(&mut self, draw: F) -> windows::core::Result<()>
     where
         F: FnOnce(&mut Canvas<'_>),
     {
@@ -249,7 +256,6 @@ impl GfxDevice {
                     &mut self.fonts,
                     &mut self.icons,
                     &mut self.images,
-                    &mut self.notch_shadow,
                     self.scale,
                     LOGICAL_W,
                     LOGICAL_H,
@@ -260,7 +266,7 @@ impl GfxDevice {
             self.dc.EndDraw(None, None)?;
             self.dc.SetTarget(None);
             if let Some(sc) = &self.swap_chain {
-                let _ = sc.Present(if vsync { 1 } else { 0 }, Default::default());
+                let _ = sc.Present(1, Default::default());
             }
             if let Some(dcomp) = &self.dcomp_device {
                 let _ = dcomp.Commit();
@@ -335,7 +341,6 @@ impl GfxDevice {
                     &mut self.fonts,
                     &mut self.icons,
                     &mut self.images,
-                    &mut self.notch_shadow,
                     self.scale,
                     w_dip,
                     h_dip,
