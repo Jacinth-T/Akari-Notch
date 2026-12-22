@@ -199,25 +199,27 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     }
 
     // Expanded image preview pane below card row
-    if let (Some(pid), Some(prev)) = (app.clipboard.preview_id, app.clipboard.preview.clone()) {
-        let pw = app.clipboard.preview_w.max(40.0);
-        let ph = app.clipboard.preview_h.max(40.0);
-        let py = scroller_r.bottom() + 10.0;
-        let pr = Rect::new(rect.cx() - pw * 0.5, py, pw, ph);
-        canvas.draw_data_url_contain(&prev.src, pr, 12.0, 1.0);
-        let bar_w = pw.max(240.0);
-        let bar_r = Rect::new(rect.cx() - bar_w * 0.5, pr.bottom() + 6.0, bar_w, 24.0);
-        canvas.draw_icon(IconId::ArrowsOutSimple, IconWeight::Bold, bar_r.x + 6.0, bar_r.cy(), 11.0, theme::LABEL_3);
-        canvas.draw_text(
-            &format!("{} × {}", prev.width, prev.height),
-            Rect::new(bar_r.x + 16.0, bar_r.y, 120.0, 24.0),
-            theme::caption(design).tabular(),
-            theme::LABEL_3,
-            Align::Left,
-            VAlign::Middle,
-        );
-        widgets::draw_header_button(canvas, ui, "cl:pcp", Rect::new(bar_r.right() - 56.0, bar_r.cy() - 13.0, 26.0, 26.0), IconId::Copy, IconWeight::Bold, false, false, None, "Copy", Action::ClipCopy(pid));
-        widgets::draw_header_button(canvas, ui, "cl:px", Rect::new(bar_r.right() - 26.0, bar_r.cy() - 13.0, 26.0, 26.0), IconId::X, IconWeight::Bold, false, false, None, "Close preview", Action::ClipClosePreview);
+    if !hidden {
+        if let (Some(pid), Some(prev)) = (app.clipboard.preview_id, app.clipboard.preview.clone()) {
+            let pw = app.clipboard.preview_w.max(40.0);
+            let ph = app.clipboard.preview_h.max(40.0);
+            let py = scroller_r.bottom() + 10.0;
+            let pr = Rect::new(rect.cx() - pw * 0.5, py, pw, ph);
+            canvas.draw_data_url_contain(&prev.src, pr, 12.0, 1.0);
+            let bar_w = pw.max(240.0);
+            let bar_r = Rect::new(rect.cx() - bar_w * 0.5, pr.bottom() + 6.0, bar_w, 24.0);
+            canvas.draw_icon(IconId::ArrowsOutSimple, IconWeight::Bold, bar_r.x + 6.0, bar_r.cy(), 11.0, theme::LABEL_3);
+            canvas.draw_text(
+                &format!("{} × {}", prev.width, prev.height),
+                Rect::new(bar_r.x + 16.0, bar_r.y, 120.0, 24.0),
+                theme::caption(design).tabular(),
+                theme::LABEL_3,
+                Align::Left,
+                VAlign::Middle,
+            );
+            widgets::draw_header_button(canvas, ui, "cl:pcp", Rect::new(bar_r.right() - 56.0, bar_r.cy() - 13.0, 26.0, 26.0), IconId::Copy, IconWeight::Bold, false, false, None, "Copy", Action::ClipCopy(pid));
+            widgets::draw_header_button(canvas, ui, "cl:px", Rect::new(bar_r.right() - 26.0, bar_r.cy() - 13.0, 26.0, 26.0), IconId::X, IconWeight::Bold, false, false, None, "Close preview", Action::ClipClosePreview);
+        }
     }
 }
 

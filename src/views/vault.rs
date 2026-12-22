@@ -7,20 +7,40 @@ use crate::ui::theme;
 use crate::ui::widgets;
 use crate::ui::{Action, SliderTarget, UiFrame};
 
-pub fn vault_error_text(code: &str) -> &str {
+#[cfg(test)]
+mod batch3_vault_tests {
+    use super::vault_error_text;
+
+    #[test]
+    fn vault_errors_map_lockout_and_wrong_codes() {
+        assert!(vault_error_text("wrong:3").contains("3"));
+        assert!(!vault_error_text("wrong:3").starts_with("wrong:"));
+        assert!(vault_error_text("lockout:30").contains("30"));
+        assert!(!vault_error_text("lockout:30").starts_with("lockout:"));
+    }
+}
+
+pub fn vault_error_text(code: &str) -> std::borrow::Cow<'static, str> {
+    use std::borrow::Cow;
+    if let Some(n) = code.strip_prefix("wrong:") {
+        return Cow::Owned(format!("Wrong PIN – {n} left"));
+    }
+    if let Some(s) = code.strip_prefix("lockout:").or_else(|| code.strip_prefix("locked:")) {
+        return Cow::Owned(format!("Too many tries – wait {s} s"));
+    }
     match code {
-        "missing" => "Name and password are missing",
-        "secret" => "Invalid key",
-        "not-otp" => "Not a 2FA QR code",
-        "no-image" => "No image in the clipboard",
-        "no-qr" => "No QR code found",
-        "no-scan" => "Paste a QR code or enter the key first",
-        "clipboard" => "Clipboard busy, try again",
-        "hello-cancel" => "Cancelled",
-        "hello-failed" => "Windows Hello didn't work",
-        "hello-missing" => "Windows Hello key is missing",
-        "unreadable" => "Vault can't be read",
-        other => other,
+        "missing" => Cow::Borrowed("Name and password are missing"),
+        "secret" => Cow::Borrowed("Invalid key"),
+        "not-otp" => Cow::Borrowed("Not a 2FA QR code"),
+        "no-image" => Cow::Borrowed("No image in the clipboard"),
+        "no-qr" => Cow::Borrowed("No QR code found"),
+        "no-scan" => Cow::Borrowed("Paste a QR code or enter the key first"),
+        "clipboard" => Cow::Borrowed("Clipboard busy, try again"),
+        "hello-cancel" => Cow::Borrowed("Cancelled"),
+        "hello-failed" => Cow::Borrowed("Windows Hello didn't work"),
+        "hello-missing" => Cow::Borrowed("Windows Hello key is missing"),
+        "unreadable" => Cow::Borrowed("Vault can't be read"),
+        other => Cow::Owned(other.to_string()),
     }
 }
 

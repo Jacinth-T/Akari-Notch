@@ -330,7 +330,26 @@ impl App {
 
     pub fn is_presenting(&self) -> bool {
         let p = &self.persisted.settings.presentation;
-        p.manual || (p.auto && self.system.privacy.screen)
+        p.manual || (p.auto && self.system.privacy.screen && !self.system.privacy_snoozed)
+    }
+
+    fn toggle_presentation(&mut self) {
+        let rec = self.system.privacy.screen;
+        let auto = self.persisted.settings.presentation.auto;
+        if rec && auto && !self.persisted.settings.presentation.manual {
+            self.system.privacy_snoozed = !self.system.privacy_snoozed;
+        } else {
+            self.persisted.settings.presentation.manual =
+                !self.persisted.settings.presentation.manual;
+            if self.persisted.settings.presentation.manual {
+                self.system.privacy_snoozed = false;
+            }
+            self.save_persisted();
+        }
+        if self.is_presenting() {
+            self.clipboard.preview_id = None;
+            self.clipboard.preview = None;
+        }
     }
 
     pub fn gaming_live(&self) -> bool {
@@ -503,6 +522,9 @@ impl App {
             || self.active_slider.is_some()
             || self.lp_drag_pending.is_some()
             || self.settings_ui.tool_drag_id.is_some()
+            || self.apps.picking
+            || self.launchpad.f_picking
+            || self.vault.hello_waiting
     }
 
     fn may_auto_close(&self) -> bool {
@@ -833,7 +855,7 @@ impl App {
                         self.active_tab.clone()
                     };
                     self.open_notch(Some(&target), true, false);
-                } else if self.opened_by_drag && !self.pinned {
+                } else if self.opened_by_drag && !self.pinned && !self.cursor_inside {
                     self.leave_close_due = Some(Instant::now() + LEAVE_GRACE);
                 }
                 self.needs_render = true;
@@ -1039,9 +1061,7 @@ impl App {
                 self.update_shape_targets(false);
             }
             Action::TogglePresentation => {
-                self.persisted.settings.presentation.manual =
-                    !self.persisted.settings.presentation.manual;
-                self.save_persisted();
+                self.toggle_presentation();
             }
             Action::ToggleFocusDnd => {
                 let target = !self.overview.focus.as_ref().is_some_and(|f| f.active);
@@ -1201,7 +1221,7 @@ impl App {
             }
             Action::TimerSubmitCustom => {
                 if let Ok(mins) = self.timer.custom_input.text.trim().parse::<u64>() {
-                    let m = mins.clamp(1, 999);
+                    let m = mins.clamp(1, 180);
                     let secs = m * 60;
                     let mode = self.persisted.timer.mode;
                     self.persisted.timer.set_custom(mode, Some(secs));
@@ -1457,17 +1477,18 @@ impl App {
                 self.ctx.spawn_async(async move {
                     let res = ai::ai_chat(req_id.clone(), chat_cfg, msgs, ctx.clone()).await;
                     ctx.dispatch(move |app| {
-                        if app.ask.streaming_id.as_deref() == Some(req_id.as_str()) {
+                        let is_current = app.ask.streaming_id.as_deref() == Some(req_id.as_str());
+                        if is_current {
                             app.ask.streaming_id = None;
-                        }
-                        if let Err(err) = res {
-                            if app.ask.messages.last().is_some_and(|m| !m.is_user && m.content.is_empty()) {
-                                app.ask.messages.pop();
+                            if let Err(err) = res {
+                                if app.ask.messages.last().is_some_and(|m| !m.is_user && m.content.is_empty()) {
+                                    app.ask.messages.pop();
+                                }
+                                app.ask.error = Some(match err.as_str() {
+                                    "no-key" => "No API key saved for this provider.".into(),
+                                    other => other.to_string(),
+                                });
                             }
-                            app.ask.error = Some(match err.as_str() {
-                                "no-key" => "No API key saved for this provider.".into(),
-                                other => other.to_string(),
-                            });
                         }
                         app.needs_render = true;
                     });
@@ -1598,6 +1619,7 @@ impl App {
                 if unlocked {
                     vault::vault_lock(&self.ctx);
                     self.vault.revealed.clear();
+                    self.vault.codes.clear();
                     self.refresh_vault_status(true);
                 } else {
                     self.begin_vault_unlock(Some(VaultRetry::ToggleUnlock));
@@ -1627,7 +1649,11 @@ impl App {
             }
             Action::VaultReset => {
                 let sticky = self.vault.status.as_ref().is_some_and(|s| s.unreadable);
-                let confirmed = sticky
+                if sticky && !self.vault.confirm_reset_sticky {
+                    self.vault.confirm_reset_sticky = true;
+                    return;
+                }
+                let confirmed = (sticky && self.vault.confirm_reset_sticky)
                     || self
                         .vault
                         .confirm_reset_at
@@ -1637,6 +1663,7 @@ impl App {
                     return;
                 }
                 self.vault.confirm_reset_at = None;
+                self.vault.confirm_reset_sticky = false;
                 let _ = vault::vault_reset(&self.ctx);
                 self.vault.revealed.clear();
                 self.vault.codes.clear();
@@ -1650,6 +1677,7 @@ impl App {
                 self.vault.pin_error = None;
                 self.vault.hello_error = None;
                 self.vault.settings_pin_step = None;
+                self.vault.confirm_reset_sticky = false;
                 self.focus_input(None);
             }
             Action::VaultHelloRetry => self.trigger_hello_unlock(),
@@ -1934,6 +1962,9 @@ impl App {
                 self.update_shape_targets(false);
             }
             Action::LpFormSubmit => {
+                if self.launchpad.f_picking || self.launchpad.f_submitting {
+                    return;
+                }
                 let title = self.launchpad.f_title.text.trim().to_string();
                 let target = self.launchpad.f_target.text.trim().to_string();
                 if title.is_empty() {
@@ -1942,6 +1973,11 @@ impl App {
                 }
                 if target.is_empty() {
                     self.launchpad.f_error = Some("Enter a target path or URL.".into());
+                    return;
+                }
+                if self.launchpad.f_target_status != "valid" && !apps::check_launchpad_target(target.clone()) {
+                    self.launchpad.f_target_status = "invalid".into();
+                    self.launchpad.f_error = Some("File no longer exists or URL is invalid.".into());
                     return;
                 }
                 let lower = target.to_ascii_lowercase();
@@ -2117,13 +2153,14 @@ impl App {
                 self.save_persisted();
             }
             Action::SettingsTogglePresentation => {
-                self.persisted.settings.presentation.manual =
-                    !self.persisted.settings.presentation.manual;
-                self.save_persisted();
+                self.toggle_presentation();
             }
             Action::SettingsTogglePresentationAuto => {
                 self.persisted.settings.presentation.auto =
                     !self.persisted.settings.presentation.auto;
+                if !self.persisted.settings.presentation.auto {
+                    self.system.privacy_snoozed = false;
+                }
                 self.save_persisted();
             }
             Action::SettingsToggleTool(id) => {
@@ -2363,7 +2400,9 @@ impl App {
             }
             Action::ToggleFieldEye(id) => {
                 if id == "vp:pass" {
-                    self.vault.pw_show_secret = !self.vault.pw_show_secret;
+                    let next = !(self.vault.pw_generated || self.vault.pw_show_secret);
+                    self.vault.pw_generated = false;
+                    self.vault.pw_show_secret = next;
                 } else if id == "vt:sec" {
                     self.vault.totp_show_secret = !self.vault.totp_show_secret;
                 } else if let Some(sec) = id.strip_prefix("sec:") {
@@ -2721,6 +2760,22 @@ impl App {
         let step = delta_y * 0.45;
         let step_x = delta_x * 0.45;
         for z in self.ui.scrolls.iter().rev() {
+            if z.rect.contains(x, y) && z.id == "timer-clock" {
+                if self.persisted.timer.ends_at.is_none() && delta_y.abs() > 0.1 {
+                    let dir: i64 = if delta_y > 0.0 { 1 } else { -1 };
+                    let cur_m = (self.persisted.timer.duration / 60).max(1) as i64;
+                    let next_m = (cur_m + dir).clamp(1, 180) as u64;
+                    let secs = next_m * 60;
+                    let mode = self.persisted.timer.mode;
+                    self.persisted.timer.set_custom(mode, Some(secs));
+                    self.persisted.timer.duration = secs;
+                    self.persisted.timer.remaining = secs as f64;
+                    self.persisted.timer.finished = false;
+                    self.save_persisted();
+                    self.needs_render = true;
+                }
+                return;
+            }
             if z.rect.contains(x, y) && z.max_scroll > 0.0 {
                 let d = if z.horizontal {
                     if step_x.abs() > 0.1 { step_x } else { -step }
@@ -2781,19 +2836,32 @@ impl App {
             if self.select_popup.take().is_some() || self.context_menu.take().is_some() {
                 return;
             }
+            if self.dragging_window || self.active_slider.is_some() || self.settings_ui.tool_drag_id.is_some() {
+                self.cancel_active_drags();
+                return;
+            }
             if self.lp_drag_pending.is_some() {
-                if let Some(d) = self.lp_drag_pending.take() {
-                    let mut restored = Vec::new();
-                    for id in d.orig_ids {
-                        if let Some(e) = self.persisted.launchpad.iter().find(|x| x.id == id).cloned() {
-                            restored.push(e);
-                        }
-                    }
-                    if !restored.is_empty() {
-                        self.persisted.launchpad = restored;
-                    }
-                }
-                self.launchpad.drag = None;
+                self.cancel_active_drags();
+                return;
+            }
+            if self.active_tab == "launchpad" && self.launchpad.f_suggestions_open {
+                self.launchpad.f_suggestions_open = false;
+                return;
+            }
+            if self.active_tab == "settings" && self.vault.settings_pin_step.is_some() {
+                self.vault.settings_pin_step = None;
+                self.vault.pin_input.clear();
+                self.vault.pin_error = None;
+                self.focus_input(None);
+                return;
+            }
+            if (self.active_tab == "weather" && self.weather.searching)
+                || (self.active_tab == "settings" && self.settings_ui.weather_searching)
+            {
+                self.weather.searching = false;
+                self.settings_ui.weather_searching = false;
+                self.weather.results.clear();
+                self.focus_input(None);
                 return;
             }
             if self.active_tab == "launchpad" && self.launchpad.form_open {
@@ -2828,15 +2896,23 @@ impl App {
 
         let pure_ctrl = is_pure_ctrl(ctrl, alt);
 
-        // Paste files/images into Shelf or Convert, or scan QR in Vault TOTP form
-        if pure_ctrl && vk == VK_V && self.ui.focused_input.is_none() {
-            if matches!(self.active_tab.as_str(), "shelf" | "convert") {
+        // Paste files/images into Shelf or Convert, or scan QR in Vault TOTP form/list
+        if pure_ctrl && vk == VK_V {
+            if self.ui.focused_input.is_none() && matches!(self.active_tab.as_str(), "shelf" | "convert") {
                 self.paste_files_into_active_tool();
                 return;
             }
-            if self.active_tab == "vault" && self.vault.screen == VaultScreen::TotpForm {
-                self.handle_action(Action::VaultScanQr);
-                return;
+            if self.active_tab == "vault"
+                && (self.vault.screen == VaultScreen::TotpForm
+                    || (self.vault.totp_tab && self.vault.screen == VaultScreen::List && self.ui.focused_input.is_none()))
+            {
+                let has_img = self.ui.focused_input.is_none()
+                    || (self.ui.focused_input.as_deref() != Some("vt:sec")
+                        && arboard::Clipboard::new().and_then(|mut c| c.get_image()).is_ok());
+                if has_img {
+                    self.handle_action(Action::VaultScanQr);
+                    return;
+                }
             }
         }
 
@@ -3105,9 +3181,10 @@ impl App {
             anim = true;
         }
 
-        // Audio EQ smoothing
+        // Audio EQ smoothing (and Discord speaking animation independent of music)
         let eq_active = self.media.eq_enabled
             && self.media.np.as_ref().is_some_and(|n| n.is_playing);
+        let discord_speaking = self.snapshots.discord.call.as_ref().is_some_and(|c| c.speaking);
         if eq_active {
             let max_l = self.media.eq_levels.iter().copied().fold(0.0f32, f32::max);
             if max_l < 0.015 {
@@ -3125,6 +3202,23 @@ impl App {
                 self.media.eq_values[i] += (target - self.media.eq_values[i]) * (dt * 16.0).min(1.0);
             }
             anim = true;
+        } else if discord_speaking {
+            for i in 0..4 {
+                let target = 0.25 + 0.55 * (0.5 + 0.5 * (self.ui.anim_time * (5.0 + i as f32 * 1.1) + i as f32 * 1.4).sin());
+                self.media.eq_values[i] += (target - self.media.eq_values[i]) * (dt * 16.0).min(1.0);
+            }
+            anim = true;
+        }
+
+        // Media title & live marquee scrolling
+        if self.media.np.as_ref().is_some_and(|n| n.is_playing) {
+            if self.status != NotchStatus::Open && self.live_activity_id() == Some("media") {
+                self.media.marquee_offset = (self.media.marquee_offset + dt * 28.0) % 10_000.0;
+                anim = true;
+            } else if self.status == NotchStatus::Open && self.active_tab == "media" {
+                self.media.title_marquee_offset = (self.media.title_marquee_offset + dt * 28.0) % 10_000.0;
+                anim = true;
+            }
         }
 
         // Continuous animation states
@@ -3260,6 +3354,9 @@ impl App {
                         || p.camera != app.system.privacy.camera
                         || p.screen != app.system.privacy.screen
                     {
+                        if !p.screen {
+                            app.system.privacy_snoozed = false;
+                        }
                         app.system.privacy = p;
                         app.needs_render = true;
                     }
@@ -3349,6 +3446,11 @@ impl App {
                 let a = &self.persisted.settings.alarm;
                 audio_alarm::play_alarm(a.sound, a.volume, a.duration);
                 self.save_persisted();
+                if self.persisted.focus_mode {
+                    self.persisted.focus_mode = false;
+                    self.save_persisted();
+                    self.sync_hit_test();
+                }
                 self.open_notch(Some("timer"), false, false);
             } else {
                 let sec = ((ends - now) / 1000) as i64;
@@ -4114,6 +4216,9 @@ impl App {
 
     fn begin_vault_unlock(&mut self, retry: Option<VaultRetry>) {
         self.vault.pending_retry = retry;
+        if self.active_tab == "settings" {
+            self.set_tab("vault");
+        }
         let hello = self.vault.status.as_ref().is_some_and(|s| s.hello);
         if hello {
             self.vault.screen = VaultScreen::Hello;
@@ -4236,7 +4341,11 @@ impl App {
 
     fn handle_pin_err(&mut self, code: String) {
         self.pin_shake.trigger();
-        if let Some(secs) = code.strip_prefix("locked:").and_then(|s| s.parse::<u64>().ok()) {
+        if let Some(secs) = code
+            .strip_prefix("lockout:")
+            .or_else(|| code.strip_prefix("locked:"))
+            .and_then(|s| s.parse::<u64>().ok())
+        {
             self.vault.pin_wait_secs = secs;
             self.vault.pin_tick_at = Some(Instant::now());
             self.vault.pin_error = Some(format!("Too many tries – wait {secs} s"));

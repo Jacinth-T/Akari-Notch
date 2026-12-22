@@ -116,8 +116,9 @@ impl Tray {
                 }
                 ID_AUTOSTART => {
                     let next = !auto_on;
-                    let _ = autostart::set_enabled(next);
-                    ctx.emit(AppEvent::TrayAutostart(next));
+                    if autostart::set_enabled(next).is_ok() {
+                        ctx.emit(AppEvent::TrayAutostart(next));
+                    }
                 }
                 ID_QUIT => ctx.emit(AppEvent::TrayQuit),
                 _ => {}

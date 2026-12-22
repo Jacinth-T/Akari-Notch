@@ -143,6 +143,14 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     let total_in_h = canvas.text_height(&draft_text, in_st, in_inner_w);
     let max_in_scroll = (total_in_h - in_inner_h).max(0.0);
     app.ask.draft.scroll_y = app.ask.draft.scroll_y.clamp(0.0, max_in_scroll);
+    if focused {
+        let (_, cy_raw, ch_raw) = canvas.caret_pos(&draft_text, in_st, in_r.w, app.ask.draft.utf16_pos(app.ask.draft.cursor));
+        if cy_raw + ch_raw - app.ask.draft.scroll_y > in_r.h {
+            app.ask.draft.scroll_y = (cy_raw + ch_raw - in_r.h).min(max_in_scroll);
+        } else if cy_raw - app.ask.draft.scroll_y < 0.0 {
+            app.ask.draft.scroll_y = cy_raw.max(0.0);
+        }
+    }
     canvas.with_clip(in_r, |c| {
         if draft_text.is_empty() {
             c.draw_text("Ask anything …", in_r, in_st, theme::LABEL_4, Align::Left, VAlign::Middle);

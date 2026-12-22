@@ -283,6 +283,38 @@ fn convert_unit(cat: &str, from: &str, to: &str, val: f64) -> Option<f64> {
     out.is_finite().then_some(out)
 }
 
+pub fn parse_unit_number(raw: &str) -> Option<f64> {
+    let filtered: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
+        .collect();
+    if filtered.is_empty() {
+        return None;
+    }
+    let norm = if filtered.contains('.') {
+        filtered.replace(',', "")
+    } else if filtered.matches(',').count() > 1 {
+        filtered.replace(',', "")
+    } else {
+        filtered.replacen(',', ".", 1)
+    };
+    norm.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+#[cfg(test)]
+mod batch3_convert_tests {
+    use super::parse_unit_number;
+
+    #[test]
+    fn unit_number_handles_thousands_and_decimal_commas() {
+        assert_eq!(parse_unit_number("1,000.5"), Some(1000.5));
+        assert_eq!(parse_unit_number("1,234,567.89"), Some(1234567.89));
+        assert_eq!(parse_unit_number("12,5"), Some(12.5));
+        assert_eq!(parse_unit_number("-3.2"), Some(-3.2));
+        assert_eq!(parse_unit_number(""), None);
+    }
+}
+
 fn draw_units(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, body: Rect, design: crate::state::DesignMode) {
     let cats = [
         ("Length", Action::UnitCategory("length".into())),
@@ -303,9 +335,7 @@ fn draw_units(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, body: Re
     let right_r = Rect::new(body.right() - card_w, card_y, card_w, card_h);
 
     // Parse input
-    let raw: String = app.convert.unit_input.text.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')).collect();
-    let norm = raw.replacen(',', ".", 1);
-    let num_val = if norm.is_empty() { None } else { norm.parse::<f64>().ok() };
+    let num_val = parse_unit_number(&app.convert.unit_input.text);
     let res_val = num_val.and_then(|v| convert_unit(&app.convert.unit_cat, &app.convert.unit_from, &app.convert.unit_to, v));
     let res_str = match res_val {
         Some(v) => {

@@ -122,8 +122,10 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
         let st = theme::caption(design).weight(600).tabular();
         canvas.draw_text(&val, in_r, st, theme::LABEL, Align::Right, VAlign::Middle);
         if ui.focused_input.as_deref() == Some("timer:custom") && ui.caret_blink_on {
-            let (cw, _) = canvas.measure_text(&val, st, 40.0);
-            let cx = (in_r.right() - 1.0).min(in_r.right() - (cw - cw));
+            let (full_w, _) = canvas.measure_text(&val, st, 40.0);
+            let (cur_x, _, _) = canvas.caret_pos(&val, st, 40.0, app.timer.custom_input.utf16_pos(app.timer.custom_input.cursor));
+            let text_left = (in_r.right() - full_w).max(in_r.x);
+            let cx = (text_left + cur_x).clamp(in_r.x, in_r.right() - 1.0);
             canvas.fill_rect(Rect::new(cx, in_r.y + 5.0, 1.5, 14.0), theme::LABEL);
         }
         canvas.draw_text("min", Rect::new(in_r.right() + 4.0, pill.y, 24.0, 24.0), theme::caption(design), theme::LABEL_3, Align::Left, VAlign::Middle);

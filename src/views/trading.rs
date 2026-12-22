@@ -71,7 +71,9 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     if data.history.len() >= 2 {
         let prev = &data.history[data.history.len() - 2];
         let chg = pnl_now - prev.pnl;
-        let pct_s = if prev.value > 0.0 {
+        let pct_s = if presenting {
+            String::new()
+        } else if prev.value > 0.0 {
             format!(" ({})", format::format_percent((chg / prev.value) * 100.0, true))
         } else {
             String::new()
@@ -139,7 +141,9 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     let gap = 6.0;
     let avail = body.w - gap * 3.0;
     let unit_w = avail / 4.45;
-    let open_pct = if data.invested > 0.0 {
+    let open_pct = if presenting {
+        None
+    } else if data.invested > 0.0 {
         Some(format::format_percent((data.unrealized / data.invested) * 100.0, true))
     } else {
         None
@@ -189,7 +193,12 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             let p_bg = if p.pnl > 0.004 { theme::GREEN.with_alpha(0.18) } else if p.pnl < -0.004 { theme::RED.with_alpha(0.18) } else { theme::FILL_2 };
             c.fill_rrect(pill_r, 6.0, p_bg);
             let pnl_pct = if p.cost > 0.0 { p.pnl / p.cost * 100.0 } else { 0.0 };
-            c.draw_text(&format::format_percent(pnl_pct, true), pill_r, theme::caption(design).weight(600).tabular(), p_col, Align::Center, VAlign::Middle);
+            let pct_lbl = if presenting {
+                "••••".to_string()
+            } else {
+                format::format_percent(pnl_pct, true)
+            };
+            c.draw_text(&pct_lbl, pill_r, theme::caption(design).weight(600).tabular(), p_col, Align::Center, VAlign::Middle);
 
             c.draw_text(&money(p.value, false), Rect::new(pill_r.x - 110.0, rr.y + 5.0, 100.0, 16.0), theme::footnote(design).tabular(), theme::LABEL, Align::Right, VAlign::Middle);
             c.draw_text(&money(p.pnl, true), Rect::new(pill_r.x - 110.0, rr.y + 21.0, 100.0, 14.0), theme::caption(design).tabular(), p_col, Align::Right, VAlign::Middle);

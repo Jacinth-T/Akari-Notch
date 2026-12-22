@@ -36,8 +36,12 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
                 .ok()
                 .map_err(|e| e.to_string())
         } else {
-            let _ = RegDeleteValueW(hkey, VALUE_NAME);
-            Ok(())
+            let st = RegDeleteValueW(hkey, VALUE_NAME);
+            if st.0 == 0 || st.0 == 2 {
+                Ok(())
+            } else {
+                st.ok().map_err(|e| e.to_string())
+            }
         };
         let _ = RegCloseKey(hkey);
         res

@@ -477,6 +477,17 @@ fn draw_vault_settings(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App,
     widgets::draw_group_title(canvas, x, *y, w, "Vault", design);
     *y += 18.0;
     let Some(st) = app.vault.status.clone() else { return };
+    if st.unreadable {
+        let card = Rect::new(x, *y, w, 48.0);
+        widgets::draw_group_card(canvas, card);
+        let confirming = app.vault.settings_confirm_reset_at.is_some_and(|u| u > Instant::now());
+        let lbl = if confirming { "Really delete everything?" } else { "Reset" };
+        let bw = widgets::measure_button(canvas, lbl, false, design);
+        widgets::draw_row_labels(canvas, card, bw + 20.0, "Vault can't be read", Some("Resetting deletes every entry"), design);
+        widgets::draw_button(canvas, ui, "sv:rst", Rect::new(card.right() - 12.0 - bw, card.cy() - 14.0, bw, 28.0), lbl, None, false, false, design, Action::SettingsVaultReset);
+        *y = card.bottom() + 24.0;
+        return;
+    }
     if !st.has_pin {
         let card = Rect::new(x, *y, w, 48.0);
         widgets::draw_group_card(canvas, card);

@@ -291,9 +291,21 @@ pub fn draw_text_field(
     let text_rect = Rect::new(rect.x + 8.0, rect.y, (rect.w - 8.0 - pad_r).max(4.0), rect.h);
     let st = theme::footnote(design).no_ellipsis();
 
-    let display = buf.display_text(secret && !revealed);
+    let masked = secret && !revealed;
+    let display = buf.display_text(masked);
+    let cursor_u16 = if masked { buf.cursor as u32 } else { buf.utf16_pos(buf.cursor) };
+    let sel_u16 = if focused && buf.has_selection() {
+        let (sa, sb) = buf.selection_range();
+        Some(if masked {
+            (sa as u32, sb as u32)
+        } else {
+            (buf.utf16_pos(sa), buf.utf16_pos(sb))
+        })
+    } else {
+        None
+    };
     // Keep caret inside horizontal scroll viewport.
-    let (cx_raw, _, _) = canvas.caret_pos(&display, st, 10_000.0, buf.utf16_pos(buf.cursor));
+    let (cx_raw, _, _) = canvas.caret_pos(&display, st, 10_000.0, cursor_u16);
     if cx_raw - buf.scroll_x > text_rect.w - 2.0 {
         buf.scroll_x = cx_raw - text_rect.w + 4.0;
     } else if cx_raw - buf.scroll_x < 0.0 {
@@ -304,10 +316,9 @@ pub fn draw_text_field(
         if display.is_empty() {
             c.draw_text(placeholder, text_rect, st, theme::LABEL_4, Align::Left, VAlign::Middle);
         } else {
-            if focused && buf.has_selection() {
-                let (sa, sb) = buf.selection_range();
-                let (xa, _, _) = c.caret_pos(&display, st, 10_000.0, buf.utf16_pos(sa));
-                let (xb, _, _) = c.caret_pos(&display, st, 10_000.0, buf.utf16_pos(sb));
+            if let Some((sa_u16, sb_u16)) = sel_u16 {
+                let (xa, _, _) = c.caret_pos(&display, st, 10_000.0, sa_u16);
+                let (xb, _, _) = c.caret_pos(&display, st, 10_000.0, sb_u16);
                 c.fill_rect(
                     Rect::new(text_rect.x + xa - buf.scroll_x, text_rect.y + 5.0, (xb - xa).max(2.0), text_rect.h - 10.0),
                     theme::LINK.with_alpha(0.35),
