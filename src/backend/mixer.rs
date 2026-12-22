@@ -11,11 +11,11 @@
 //!   ID, desktop apps without one (closed to the tray) are started again.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::Serialize;
-use std::sync::Arc;
 use crate::app_ctx::AppContext;
 use windows::core::{Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, TRUE};
@@ -27,7 +27,10 @@ use windows::Win32::Media::Audio::{
     MMDeviceEnumerator,
 };
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, FILE_FLAGS_AND_ATTRIBUTES};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, CLSCTX_LOCAL_SERVER,
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -55,9 +58,243 @@ pub struct AppVolume {
     pub media: bool,
 }
 
-/// Icon and display name per exe path; reading them is the slow part.
+const META_TIMEOUT: Duration = Duration::from_millis(800);
+const META_RETRY_AFTER: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
-pub struct MixerState(Mutex<HashMap<String, (String, Option<String>)>>);
+struct PendingSet {
+    level: Option<f32>,
+    muted: Option<bool>,
+}
+
+#[derive(Default)]
+struct MixerMailbox {
+    pending_list: Option<(u64, String)>,
+    pending_sets: HashMap<String, PendingSet>,
+    set_order: Vec<String>,
+}
+
+impl MixerMailbox {
+    fn queue_list(&mut self, req_id: u64, playing: String) {
+        self.pending_list = Some((req_id, playing));
+    }
+
+    fn queue_set(&mut self, id: String, level: Option<f32>, muted: Option<bool>) {
+        let entry = self.pending_sets.entry(id.clone()).or_default();
+        if let Some(l) = level {
+            entry.level = Some(l);
+        }
+        if let Some(m) = muted {
+            entry.muted = Some(m);
+        }
+        if !self.set_order.iter().any(|existing| existing == &id) {
+            self.set_order.push(id);
+        }
+    }
+
+    fn take_next_set(&mut self) -> Option<(String, PendingSet)> {
+        if self.set_order.is_empty() {
+            return None;
+        }
+        let id = self.set_order.remove(0);
+        let patch = self.pending_sets.remove(&id)?;
+        Some((id, patch))
+    }
+}
+
+type MixerChannel = Arc<(Mutex<MixerMailbox>, Condvar)>;
+
+/// Dedicated mixer worker handle (WASAPI stays on one MTA thread; shell icons on STA with timeout).
+#[derive(Default)]
+pub struct MixerState {
+    worker: Mutex<Option<MixerChannel>>,
+}
+
+fn ensure_worker(ctx: &Arc<AppContext>) -> Option<MixerChannel> {
+    let mut slot = ctx.mixer.worker.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = slot.as_ref() {
+        return Some(Arc::clone(existing));
+    }
+    let ch: MixerChannel = Arc::new((Mutex::new(MixerMailbox::default()), Condvar::new()));
+    let worker_ch = Arc::clone(&ch);
+    let worker_ctx = Arc::clone(ctx);
+    let spawned = std::thread::Builder::new()
+        .name("notch-mixer".into())
+        .spawn(move || run_mixer_worker(worker_ctx, worker_ch));
+    if spawned.is_ok() {
+        *slot = Some(Arc::clone(&ch));
+        Some(ch)
+    } else {
+        None
+    }
+}
+
+fn run_mixer_worker(ctx: Arc<AppContext>, ch: MixerChannel) {
+    let _com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+    let mut known: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut meta_failed: HashMap<String, Instant> = HashMap::new();
+    let (lock, cvar) = &*ch;
+
+    loop {
+        let (list_req, set_req) = {
+            let mut mb = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while mb.pending_list.is_none() && mb.set_order.is_empty() {
+                mb = match cvar.wait(mb) {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+            }
+            // Apply pending volume/mute writes promptly before re-enumerating.
+            let set_req = mb.take_next_set();
+            let list_req = if set_req.is_none() {
+                mb.pending_list.take()
+            } else {
+                None
+            };
+            (list_req, set_req)
+        };
+
+        if let Some((id, patch)) = set_req {
+            apply_mixer_set(&id, patch.level, patch.muted);
+            continue;
+        }
+        if let Some((req_id, playing)) = list_req {
+            let result = collect_mixer_rows(&playing, &mut known, &mut meta_failed);
+            ctx.dispatch(move |app| {
+                app.apply_mixer_result(req_id, result);
+            });
+        }
+    }
+}
+
+fn fetch_exe_meta_sta(path: String) -> Option<(String, Option<String>)> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name("notch-mixer-meta".into())
+        .spawn(move || {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+            let info = (display_name(&path), icon_png(&path));
+            if com_ok {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+            let _ = tx.send(info);
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    rx.recv_timeout(META_TIMEOUT).ok()
+}
+
+fn collect_mixer_rows(
+    playing: &str,
+    known: &mut HashMap<String, (String, Option<String>)>,
+    meta_failed: &mut HashMap<String, Instant>,
+) -> Result<Vec<AppVolume>, String> {
+    let _sec = crate::perf::enter_section(crate::perf::SEC_MIXER_LIST);
+    crate::perf::log_tid("MIXER worker list start");
+    let mut rows: Vec<AppVolume> = Vec::new();
+    let entries = sessions().map_err(|e| e.message())?;
+    for e in entries {
+        let id = file_name(&e.exe_path);
+        let (level, muted) = unsafe {
+            (
+                e.volume.GetMasterVolume().unwrap_or(1.0),
+                e.volume.GetMute().is_ok_and(|m| m.as_bool()),
+            )
+        };
+        if let Some(row) = rows.iter_mut().find(|r| r.id == id) {
+            row.level = row.level.max(level);
+            row.muted &= muted;
+            continue;
+        }
+        let (name, icon) = if let Some(cached) = known.get(&e.exe_path) {
+            cached.clone()
+        } else {
+            let skip_meta = meta_failed
+                .get(&e.exe_path)
+                .is_some_and(|at| at.elapsed() < META_RETRY_AFTER);
+            if skip_meta {
+                (fallback_display_name(&e.exe_path), None)
+            } else {
+                crate::perf::log_tid(&format!("MIXER icon+name start {}", e.exe_path));
+                let fetched = fetch_exe_meta_sta(e.exe_path.clone());
+                crate::perf::log_tid(&format!(
+                    "MIXER icon+name end ok={} {}",
+                    fetched.is_some(),
+                    e.exe_path
+                ));
+                if let Some(info) = fetched {
+                    meta_failed.remove(&e.exe_path);
+                    known.insert(e.exe_path.clone(), info.clone());
+                    info
+                } else {
+                    meta_failed.insert(e.exe_path.clone(), Instant::now());
+                    (fallback_display_name(&e.exe_path), None)
+                }
+            }
+        };
+        rows.push(AppVolume {
+            media: !playing.is_empty() && matches(playing, &id),
+            id,
+            name,
+            icon,
+            level,
+            muted,
+        });
+    }
+    crate::perf::log_tid(&format!("MIXER worker list end rows={}", rows.len()));
+    Ok(rows)
+}
+
+fn apply_mixer_set(id: &str, level: Option<f32>, muted: Option<bool>) {
+    let _sec = crate::perf::enter_section(crate::perf::SEC_MIXER_SET);
+    crate::perf::log_tid(&format!("MIXER worker set start id={id}"));
+    if let Ok(list) = sessions() {
+        for e in list.into_iter().filter(|e| file_name(&e.exe_path) == id) {
+            unsafe {
+                if let Some(l) = level {
+                    let _ = e.volume.SetMasterVolume(l.clamp(0.0, 1.0), std::ptr::null());
+                    if l > 0.0 && muted.is_none() {
+                        let _ = e.volume.SetMute(false, std::ptr::null());
+                    }
+                }
+                if let Some(m) = muted {
+                    let _ = e.volume.SetMute(m, std::ptr::null());
+                }
+            }
+        }
+    }
+    crate::perf::log_tid("MIXER worker set end");
+}
+
+/// Queues a non-blocking, coalesced mixer refresh on the dedicated worker thread.
+pub fn request_list(ctx: &Arc<AppContext>, req_id: u64, playing: String) -> bool {
+    let Some(ch) = ensure_worker(ctx) else {
+        return false;
+    };
+    let (lock, cvar) = &*ch;
+    crate::perf::log_tid("MIXER mailbox list lock wait");
+    let mut mb = lock.lock().unwrap_or_else(|e| e.into_inner());
+    mb.queue_list(req_id, playing);
+    drop(mb);
+    crate::perf::log_tid("MIXER mailbox list lock done");
+    cvar.notify_one();
+    true
+}
+
+/// Queues a non-blocking, coalesced volume/mute update for `id` on the dedicated worker thread.
+pub fn request_set(ctx: &Arc<AppContext>, id: String, level: Option<f32>, muted: Option<bool>) {
+    let Some(ch) = ensure_worker(ctx) else {
+        return;
+    };
+    let (lock, cvar) = &*ch;
+    let mut mb = lock.lock().unwrap_or_else(|e| e.into_inner());
+    mb.queue_set(id, level, muted);
+    drop(mb);
+    cvar.notify_one();
+}
 
 struct Entry {
     exe_path: String,
@@ -65,9 +302,8 @@ struct Entry {
 }
 
 fn sessions() -> windows::core::Result<Vec<Entry>> {
-    unsafe {
-        // Own thread per call (spawn_blocking) → MTA; "already initialized" is fine.
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    crate::perf::log_tid("MIXER sessions start");
+    let res = unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let manager: IAudioSessionManager2 = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
         let list = manager.GetSessionEnumerator()?;
@@ -92,7 +328,9 @@ fn sessions() -> windows::core::Result<Vec<Entry>> {
             out.push(Entry { exe_path, volume });
         }
         Ok(out)
-    }
+    };
+    crate::perf::log_tid("MIXER sessions end");
+    res
 }
 
 fn process_path(pid: u32) -> Option<String> {
@@ -128,70 +366,20 @@ fn matches(app_id: &str, exe: &str) -> bool {
     id == stem || (stem.len() >= 4 && id.contains(&stem))
 }
 
-pub async fn mixer_list(ctx: Arc<AppContext>) -> Result<Vec<AppVolume>, String> {
-    let media = &ctx.media;
-    let cache = &ctx.mixer;
-    let playing = media.shown().map(|(id, _)| id).unwrap_or_default();
-    let known: HashMap<String, (String, Option<String>)> = cache.0.lock().unwrap().clone();
-    let (rows, fresh) = tokio::task::spawn_blocking(move || -> windows::core::Result<_> {
-        let mut rows: Vec<AppVolume> = Vec::new();
-        let mut fresh = HashMap::new();
-        for e in sessions()? {
-            let id = file_name(&e.exe_path);
-            let (level, muted) = unsafe { (e.volume.GetMasterVolume().unwrap_or(1.0), e.volume.GetMute().is_ok_and(|m| m.as_bool())) };
-            // Several sessions of one program: one row, the loudest unmuted level wins.
-            if let Some(row) = rows.iter_mut().find(|r| r.id == id) {
-                row.level = row.level.max(level);
-                row.muted &= muted;
-                continue;
-            }
-            let (name, icon) = known.get(&e.exe_path).cloned().unwrap_or_else(|| {
-                let info = (display_name(&e.exe_path), icon_png(&e.exe_path));
-                fresh.insert(e.exe_path.clone(), info.clone());
-                info
-            });
-            rows.push(AppVolume { media: !playing.is_empty() && matches(&playing, &id), id, name, icon, level, muted });
-        }
-        Ok((rows, fresh))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.message())?;
-    cache.0.lock().unwrap().extend(fresh);
-    Ok(rows)
-}
-
-/// Sets level (0..1) and/or mute for every session of the program `id`.
-pub async fn mixer_set(id: String, level: Option<f32>, muted: Option<bool>) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || -> windows::core::Result<()> {
-        for e in sessions()?.into_iter().filter(|e| file_name(&e.exe_path) == id) {
-            unsafe {
-                if let Some(l) = level {
-                    e.volume.SetMasterVolume(l.clamp(0.0, 1.0), std::ptr::null())?;
-                    if l > 0.0 && muted.is_none() {
-                        let _ = e.volume.SetMute(false, std::ptr::null());
-                    }
-                }
-                if let Some(m) = muted {
-                    e.volume.SetMute(m, std::ptr::null())?;
-                }
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| e.message())
+fn fallback_display_name(path: &str) -> String {
+    let stem = file_name(path);
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    let mut c = stem.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// "Google Chrome" from the exe's version info, otherwise the file name ("Spotify").
 fn display_name(path: &str) -> String {
-    description(path).filter(|d| !d.trim().is_empty()).unwrap_or_else(|| {
-        let stem = file_name(path);
-        let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
-        let mut c = stem.chars();
-        c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-    })
+    description(path)
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| fallback_display_name(path))
 }
 
 fn description(path: &str) -> Option<String> {
@@ -383,5 +571,39 @@ fn bring_to_front(hwnd: HWND) -> bool {
         };
         SendInput(&[alt(Default::default()), alt(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
         SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_coalesces_list_and_set_requests() {
+        let mut mb = MixerMailbox::default();
+        mb.queue_list(1, "a".into());
+        mb.queue_list(2, "b".into());
+        assert_eq!(mb.pending_list, Some((2, "b".into())));
+
+        mb.queue_set("discord.exe".into(), Some(0.3), None);
+        mb.queue_set("spotify.exe".into(), None, Some(true));
+        mb.queue_set("discord.exe".into(), Some(0.7), Some(false));
+        assert_eq!(mb.set_order.len(), 2);
+
+        let first = mb.take_next_set();
+        assert_eq!(first.as_ref().map(|(id, _)| id.as_str()), Some("discord.exe"));
+        assert_eq!(first.as_ref().and_then(|(_, p)| p.level), Some(0.7));
+        assert_eq!(first.as_ref().and_then(|(_, p)| p.muted), Some(false));
+
+        let second = mb.take_next_set();
+        assert_eq!(second.as_ref().map(|(id, _)| id.as_str()), Some("spotify.exe"));
+        assert_eq!(second.as_ref().and_then(|(_, p)| p.muted), Some(true));
+        assert!(mb.take_next_set().is_none());
+    }
+
+    #[test]
+    fn fallback_name_capitalizes_exe_stem() {
+        assert_eq!(fallback_display_name(r"C:\Apps\spotify.exe"), "Spotify");
+        assert_eq!(fallback_display_name("discord.EXE"), "Discord");
     }
 }

@@ -43,14 +43,25 @@ fn read_volume() -> windows::core::Result<Volume> {
 }
 
 pub async fn volume_get() -> Result<Volume, String> {
-    tokio::task::spawn_blocking(|| read_volume().map_err(|e| e.message()))
+    crate::perf::log_tid("CTRL volume_get start");
+    let res = tokio::task::spawn_blocking(|| {
+        let _sec = crate::perf::enter_section(crate::perf::SEC_VOLUME_GET);
+        crate::perf::log_tid("CTRL volume_get blocking start");
+        let r = read_volume().map_err(|e| e.message());
+        crate::perf::log_tid("CTRL volume_get blocking end");
+        r
+    })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    crate::perf::log_tid("CTRL volume_get end");
+    res
 }
 
 /// Sets `level` 0..1 and/or `muted`. Raising the volume unmutes, like Windows does.
 pub async fn volume_set(level: Option<f32>, muted: Option<bool>) -> Result<Volume, String> {
-    tokio::task::spawn_blocking(move || {
+    crate::perf::log_tid("CTRL volume_set start");
+    let res = tokio::task::spawn_blocking(move || {
+        let _sec = crate::perf::enter_section(crate::perf::SEC_VOLUME_SET);
         let ep = endpoint().map_err(|e| e.message())?;
         unsafe {
             if let Some(l) = level {
@@ -66,7 +77,9 @@ pub async fn volume_set(level: Option<f32>, muted: Option<bool>) -> Result<Volum
         read_volume().map_err(|e| e.message())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    crate::perf::log_tid("CTRL volume_set end");
+    res
 }
 
 // ── Focus / Do Not Disturb ────────────────────────────────────────────────────

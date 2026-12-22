@@ -376,6 +376,7 @@ fn main() {
     });
 
     // Spawn background monitor threads
+    perf::start_watchdog();
     hit_test::spawn(ctx.clone());
     display::spawn(ctx.clone());
     media::spawn(ctx.clone());
@@ -389,7 +390,12 @@ fn main() {
     // Win32 message loop
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        loop {
+            perf::set_idle();
+            if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                break;
+            }
+            perf::heartbeat();
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -407,6 +413,7 @@ fn main() {
 }
 
 fn render_and_schedule(hwnd: HWND, dt: f32) {
+    let _sec_render = perf::enter_section(perf::SEC_RENDER);
     let mut should_quit = false;
     let mut recreate_scale: Option<f32> = None;
     WIN_STATE.with(|cell| {
@@ -448,7 +455,10 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
             st.app.needs_render = true;
         }
 
-        let anim = st.app.tick(dt);
+        let anim = {
+            let _sec = perf::enter_section(perf::SEC_TICK);
+            st.app.tick(dt)
+        };
         st.tray.set_focus_checked(st.app.persisted.focus_mode);
         if st.app.quit_requested {
             should_quit = true;
@@ -458,6 +468,7 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
             st.app.needs_render = false;
             let mut ui = std::mem::take(&mut st.app.ui);
             let render_res = st.gfx.render(dt, |canvas| {
+                let _sec = perf::enter_section(perf::SEC_DRAW_NOTCH);
                 views::draw_notch(canvas, &mut ui, &mut st.app);
             });
             st.app.ui = ui;
@@ -468,6 +479,7 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
                 }
             }
             // Push the newly rendered animated hit rect immediately so hit_test tracks it.
+            let _sec = perf::enter_section(perf::SEC_SYNC_HIT_TEST);
             st.app.sync_hit_test();
         }
         if anim && !st.anim_running {
@@ -501,6 +513,7 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
 }
 
 fn drain_events(hwnd: HWND) {
+    let _sec = perf::enter_section(perf::SEC_DRAIN_EVENTS);
     let mut evs = Vec::new();
     WIN_STATE.with(|cell| {
         if let Ok(borrow) = cell.try_borrow() {
@@ -518,6 +531,7 @@ fn drain_events(hwnd: HWND) {
         if let Ok(mut borrow) = cell.try_borrow_mut() {
             if let Some(st) = borrow.as_mut() {
                 for ev in evs {
+                    let _sec = perf::enter_section(perf::SEC_ON_EVENT);
                     st.app.on_event(ev);
                 }
             }
@@ -553,6 +567,7 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_APP_EVENT => {
+            let _sec = perf::enter_section(perf::SEC_WND_PROC);
             drain_events(hwnd);
             LRESULT(0)
         }
@@ -603,6 +618,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let _sec = perf::enter_section(perf::SEC_INPUT_MOUSE);
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
             let mk_lbutton = (wparam.0 & 0x0001) != 0;
             let mut released_stuck = false;
@@ -630,6 +646,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            let _sec = perf::enter_section(perf::SEC_INPUT_MOUSE);
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
             let mut want_capture = false;
             let mut active_slider = false;
@@ -759,6 +776,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let _sec = perf::enter_section(perf::SEC_INPUT_KEY);
             let ctrl = key_down(VK_CONTROL.0 as i32);
             let shift = key_down(VK_SHIFT.0 as i32);
             let alt = key_down(VK_MENU.0 as i32);
@@ -873,6 +891,7 @@ unsafe extern "system" fn wnd_proc(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_APP_VSYNC => {
+            let _sec = perf::enter_section(perf::SEC_VSYNC_FRAME);
             let dt = WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
@@ -889,12 +908,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
+            let _sec = perf::enter_section(perf::SEC_TIMER_PERIODIC);
             let id = wparam.0;
             if id == TIMER_PERIODIC {
                 perf::maybe_flush_window();
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
+                            let _sec_p = perf::enter_section(perf::SEC_PERIODIC_TICK);
                             st.app.periodic_tick();
                         }
                     }

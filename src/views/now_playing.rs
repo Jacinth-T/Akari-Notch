@@ -420,8 +420,15 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
             ry += MIXER_ROW;
         }
         if app.media.mixer_apps.is_empty() {
+            let empty_msg = if app.media.mixer_loading {
+                "Loading…"
+            } else if app.media.mixer_timed_out {
+                "Audio mixer unavailable"
+            } else {
+                "No app is playing sound"
+            };
             canvas.draw_text(
-                "No app is playing sound",
+                empty_msg,
                 Rect::new(body.x, ry, body.w, 24.0),
                 theme::caption(design),
                 theme::LABEL_3,

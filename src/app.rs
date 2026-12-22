@@ -1167,9 +1167,18 @@ impl App {
             Action::MediaToggle => self.media_cmd("toggle", None),
             Action::MediaNext => self.media_cmd("next", None),
             Action::MediaToggleMixer => {
+                let _sec = crate::perf::enter_section(crate::perf::SEC_MIXER_TOGGLE);
                 self.media.mixer_open = !self.media.mixer_open;
+                crate::perf::log_tid(&format!("APP MediaToggleMixer open={}", self.media.mixer_open));
                 if self.media.mixer_open {
+                    self.media.mixer_timed_out = false;
+                    self.media.mixer_loading = self.media.mixer_apps.is_empty();
+                    self.last_mixer_poll = Instant::now();
                     self.poll_mixer();
+                } else {
+                    self.media.mixer_req_gen = self.media.mixer_req_gen.wrapping_add(1);
+                    self.media.mixer_loading = false;
+                    self.media.mixer_timed_out = false;
                 }
                 self.update_shape_targets(false);
             }
@@ -1179,9 +1188,7 @@ impl App {
                 } else if let Some(a) = self.media.mixer_apps.iter_mut().find(|a| a.id == id) {
                     let next = !a.muted;
                     a.muted = next;
-                    self.ctx.spawn_async(async move {
-                        let _ = mixer::mixer_set(id, None, Some(next)).await;
-                    });
+                    mixer::request_set(&self.ctx, id, None, Some(next));
                 }
             }
             Action::MixerSetLevel(id, v) => {
@@ -1207,9 +1214,7 @@ impl App {
                             a.muted = false;
                         }
                     }
-                    self.ctx.spawn_async(async move {
-                        let _ = mixer::mixer_set(id, Some(lvl), None).await;
-                    });
+                    mixer::request_set(&self.ctx, id, Some(lvl), None);
                 }
             }
             Action::MediaSeek(secs) => {
@@ -3513,13 +3518,24 @@ impl App {
             });
         }
 
-        // Mixer refresh while open
-        if self.status == NotchStatus::Open
-            && self.active_tab == "media"
-            && self.media.mixer_open
-            && now.duration_since(self.last_mixer_poll) >= Duration::from_secs(2)
+        // Mixer refresh while open (1.5s, matching main, off UI thread with timeout fallback)
+        if let Some(since) = self.media.mixer_in_flight_since {
+            if now.duration_since(since) >= MIXER_TIMEOUT && !self.media.mixer_timed_out {
+                self.media.mixer_timed_out = true;
+                self.media.mixer_loading = false;
+                self.needs_render = true;
+            }
+        }
+        if self.active_slider.is_none()
+            && should_poll_mixer(
+                self.status == NotchStatus::Open && self.media.mixer_open,
+                self.active_tab == "media",
+                now,
+                self.last_mixer_poll,
+                self.media.mixer_in_flight_since,
+                MIXER_POLL_INTERVAL,
+            )
         {
-            self.last_mixer_poll = now;
             self.poll_mixer();
         }
 
@@ -3806,19 +3822,63 @@ impl App {
     }
 
     fn poll_mixer(&mut self) {
-        let ctx = self.ctx.clone();
-        self.ctx.spawn_async(async move {
-            if let Ok(list) = mixer::mixer_list(ctx.clone()).await {
-                ctx.dispatch(move |app| {
-                    let prev_len = app.media.mixer_apps.len();
-                    app.media.mixer_apps = list;
-                    if app.media.mixer_open && app.media.mixer_apps.len() != prev_len {
-                        app.update_shape_targets(false);
-                    }
-                    app.needs_render = true;
-                });
+        if self.media.mixer_in_flight_since.is_some() {
+            return;
+        }
+        self.last_mixer_poll = Instant::now();
+        self.media.mixer_req_gen = self.media.mixer_req_gen.wrapping_add(1);
+        let req_id = self.media.mixer_req_gen;
+        let playing = self.ctx.media.shown().map(|(id, _)| id).unwrap_or_default();
+        self.media.mixer_in_flight_since = Some(self.last_mixer_poll);
+        if self.media.mixer_apps.is_empty() {
+            self.media.mixer_loading = true;
+        }
+        crate::perf::log_tid(&format!("APP poll_mixer dispatch req={req_id}"));
+        if !mixer::request_list(&self.ctx, req_id, playing) {
+            self.media.mixer_in_flight_since = None;
+            self.media.mixer_loading = false;
+            self.media.mixer_timed_out = true;
+            self.needs_render = true;
+        }
+    }
+
+    pub fn apply_mixer_result(
+        &mut self,
+        req_id: u64,
+        result: Result<Vec<mixer::AppVolume>, String>,
+    ) {
+        self.media.mixer_in_flight_since = None;
+        let was_loading = self.media.mixer_loading;
+        let was_timed_out = self.media.mixer_timed_out;
+        self.media.mixer_loading = false;
+        if !should_accept_mixer_result(self.media.mixer_open, req_id, self.media.mixer_req_gen) {
+            if was_loading || was_timed_out {
+                self.media.mixer_timed_out = false;
+                self.needs_render = true;
             }
-        });
+            return;
+        }
+        match result {
+            Ok(list) => {
+                crate::perf::log_tid(&format!("APP poll_mixer apply req={req_id} len={}", list.len()));
+                self.media.mixer_timed_out = false;
+                let changed = mixer_rows_changed(&self.media.mixer_apps, &list);
+                let prev_len = self.media.mixer_apps.len();
+                if changed {
+                    self.media.mixer_apps = list;
+                    if self.media.mixer_open && self.media.mixer_apps.len() != prev_len {
+                        self.update_shape_targets(false);
+                    }
+                    self.needs_render = true;
+                } else if was_loading || was_timed_out {
+                    self.needs_render = true;
+                }
+            }
+            Err(_) => {
+                self.media.mixer_timed_out = true;
+                self.needs_render = true;
+            }
+        }
     }
 
     fn poll_system(&mut self, full: bool) {
@@ -4930,6 +4990,38 @@ fn seek_seconds_from_slider(ratio: f32, duration: f64) -> f64 {
     }
 }
 
+const MIXER_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+const MIXER_TIMEOUT: Duration = Duration::from_millis(2500);
+
+fn should_poll_mixer(
+    open: bool,
+    tab_is_media: bool,
+    now: Instant,
+    last_poll: Instant,
+    in_flight_since: Option<Instant>,
+    poll_interval: Duration,
+) -> bool {
+    open && tab_is_media && in_flight_since.is_none() && now.duration_since(last_poll) >= poll_interval
+}
+
+fn should_accept_mixer_result(mixer_open: bool, req_gen: u64, current_gen: u64) -> bool {
+    mixer_open && req_gen == current_gen
+}
+
+fn mixer_rows_changed(old: &[mixer::AppVolume], new: &[mixer::AppVolume]) -> bool {
+    if old.len() != new.len() {
+        return true;
+    }
+    old.iter().zip(new.iter()).any(|(a, b)| {
+        a.id != b.id
+            || a.name != b.name
+            || a.muted != b.muted
+            || a.media != b.media
+            || (a.level - b.level).abs() >= 0.004
+            || a.icon.as_deref() != b.icon.as_deref()
+    })
+}
+
 fn mixer_panel_rows(app_count: usize, has_system_vol: bool) -> usize {
     app_count
         .saturating_add(usize::from(has_system_vol))
@@ -4964,6 +5056,22 @@ mod batch2_app_tests {
         assert_eq!(mixer_panel_rows(0, true), 1);
         assert_eq!(mixer_panel_rows(2, true), 3);
         assert_eq!(mixer_panel_rows(5, true), 5);
+    }
+
+    #[test]
+    fn mixer_poll_respects_open_interval_and_inflight() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(1500);
+        assert!(!super::should_poll_mixer(false, true, t0 + interval, t0, None, interval));
+        assert!(!super::should_poll_mixer(true, false, t0 + interval, t0, None, interval));
+        assert!(!super::should_poll_mixer(true, true, t0 + Duration::from_millis(1499), t0, None, interval));
+        assert!(super::should_poll_mixer(true, true, t0 + interval, t0, None, interval));
+        assert!(!super::should_poll_mixer(true, true, t0 + Duration::from_secs(5), t0, Some(t0), interval));
+
+        assert!(super::should_accept_mixer_result(true, 4, 4));
+        assert!(!super::should_accept_mixer_result(false, 4, 4));
+        assert!(!super::should_accept_mixer_result(true, 3, 4));
     }
 }
 
