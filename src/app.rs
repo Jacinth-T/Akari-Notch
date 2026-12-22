@@ -3306,6 +3306,19 @@ impl App {
     pub fn periodic_tick(&mut self) {
         let now = Instant::now();
 
+        // Safety net: if a drag/slider capture survived a dropped WM_LBUTTONUP (e.g., over an
+        // elevated window or focus race), release it once the primary button is no longer held.
+        if self.has_pointer_capture() && !primary_mouse_button_down() {
+            if let Some(hwnd) = self.ctx.hwnd() {
+                unsafe {
+                    if windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() == hwnd {
+                        let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                    }
+                }
+            }
+            self.cancel_active_drags();
+        }
+
         // Delayed hover open / leave close
         if let Some(due) = self.hover_open_due {
             if now >= due {
@@ -4878,6 +4891,21 @@ fn mixer_panel_rows(app_count: usize, has_system_vol: bool) -> usize {
 
 fn is_pure_ctrl(ctrl: bool, alt: bool) -> bool {
     ctrl && !alt
+}
+
+fn primary_mouse_button_down() -> bool {
+    unsafe {
+        let swapped = windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows::Win32::UI::WindowsAndMessaging::SM_SWAPBUTTON,
+        ) != 0;
+        let vk = if swapped {
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON
+        } else {
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON
+        };
+        (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk.0 as i32) as u16) & 0x8000
+            != 0
+    }
 }
 
 #[cfg(test)]

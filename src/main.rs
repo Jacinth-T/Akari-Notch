@@ -604,13 +604,28 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEMOVE => {
             let (x, y) = dip_xy(lparam, current_scale(hwnd));
+            let mk_lbutton = (wparam.0 & 0x0001) != 0;
+            let mut released_stuck = false;
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
-                        st.app.handle_pointer_move(x, y);
+                        if should_release_stuck_drag(st.app.has_pointer_capture(), mk_lbutton) {
+                            released_stuck = true;
+                            st.app.handle_pointer_up(x, y);
+                        } else {
+                            st.app.handle_pointer_move(x, y);
+                        }
                     }
                 }
             });
+            if released_stuck {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+                if perf::enabled() {
+                    perf::log(&format!("WM_MOUSEMOVE stuck-drag guard released at ({x:.1},{y:.1})"));
+                }
+            }
             render_and_schedule(hwnd, 0.0);
             LRESULT(0)
         }
@@ -940,9 +955,20 @@ fn should_handle_sys_key(vk: u32, alt: bool) -> bool {
     alt && (vk == 0x25 || vk == 0x27)
 }
 
+fn should_release_stuck_drag(has_capture: bool, primary_button_down: bool) -> bool {
+    has_capture && !primary_button_down
+}
+
 #[cfg(test)]
 mod batch1_input_tests {
-    use super::{should_handle_sys_key, Utf16Decoder};
+    use super::{should_handle_sys_key, should_release_stuck_drag, Utf16Decoder};
+
+    #[test]
+    fn stuck_drag_releases_when_primary_button_is_up() {
+        assert!(should_release_stuck_drag(true, false));
+        assert!(!should_release_stuck_drag(true, true));
+        assert!(!should_release_stuck_drag(false, false));
+    }
 
     #[test]
     fn utf16_decoder_handles_surrogate_pairs_and_bmp() {
