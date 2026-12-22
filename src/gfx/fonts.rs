@@ -98,6 +98,21 @@ impl Drop for LoaderGuard {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LayoutKey {
+    text: String,
+    family: FontFamily,
+    size_tenth: u32,
+    lh_tenth: u32,
+    weight: u16,
+    tracking_ten_k: i32,
+    flags: u8,
+    max_w_tenth: i32,
+    max_h_tenth: i32,
+    align: u8,
+    valign: u8,
+}
+
 pub struct FontManager {
     pub factory: IDWriteFactory,
     factory6: Option<IDWriteFactory6>,
@@ -106,6 +121,8 @@ pub struct FontManager {
     typo_default: IDWriteTypography,
     typo_tabular: IDWriteTypography,
     formats: HashMap<FormatKey, IDWriteTextFormat>,
+    layouts: HashMap<LayoutKey, IDWriteTextLayout>,
+    layout_order: std::collections::VecDeque<LayoutKey>,
     // Declared last so formats/collection drop before unregistering the in-memory font loader.
     _loader_guard: Option<LoaderGuard>,
 }
@@ -185,6 +202,8 @@ impl FontManager {
                 typo_default,
                 typo_tabular,
                 formats: HashMap::new(),
+                layouts: HashMap::new(),
+                layout_order: std::collections::VecDeque::new(),
                 _loader_guard,
             })
         }
@@ -325,6 +344,31 @@ impl FontManager {
         align: crate::gfx::canvas::Align,
         valign: crate::gfx::canvas::VAlign,
     ) -> windows::core::Result<IDWriteTextLayout> {
+        let can_cache = text.len() <= 160;
+        let cache_key = can_cache.then(|| {
+            let flags = (style.tabular as u8)
+                | ((style.italic as u8) << 1)
+                | ((style.ellipsis as u8) << 2)
+                | ((style.wrap as u8) << 3);
+            LayoutKey {
+                text: text.to_string(),
+                family: style.family,
+                size_tenth: (style.size * 10.0).round() as u32,
+                lh_tenth: (style.line_height * 10.0).round() as u32,
+                weight: style.weight,
+                tracking_ten_k: (style.tracking_em * 10_000.0).round() as i32,
+                flags,
+                max_w_tenth: (max_w.max(0.0).min(100_000.0) * 10.0).round() as i32,
+                max_h_tenth: (max_h.max(0.0).min(100_000.0) * 10.0).round() as i32,
+                align: align as u8,
+                valign: valign as u8,
+            }
+        });
+        if let Some(ref k) = cache_key {
+            if let Some(cached) = self.layouts.get(k) {
+                return Ok(cached.clone());
+            }
+        }
         let fmt = self.get_format(style)?;
         let wide: Vec<u16> = text.encode_utf16().collect();
         let utf16_len = wide.len();
@@ -367,6 +411,16 @@ impl FontManager {
                 }
             }
             let _ = DWRITE_MEASURING_MODE_NATURAL;
+            if let Some(k) = cache_key {
+                const MAX_LAYOUTS: usize = 256;
+                if self.layouts.len() >= MAX_LAYOUTS {
+                    if let Some(old) = self.layout_order.pop_front() {
+                        self.layouts.remove(&old);
+                    }
+                }
+                self.layout_order.push_back(k.clone());
+                self.layouts.insert(k, layout.clone());
+            }
             Ok(layout)
         }
     }

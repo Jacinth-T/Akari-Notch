@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
-use crate::gfx::canvas::Canvas;
+use crate::gfx::canvas::{Canvas, RenderCache};
 use crate::gfx::fonts::FontManager;
 use crate::gfx::icons::IconCache;
 use crate::gfx::images::ImageCache;
@@ -50,6 +50,7 @@ pub struct GfxDevice {
     _dcomp_visual: Option<IDCompositionVisual>,
     swap_chain: Option<IDXGISwapChain1>,
     target_bmp: Option<ID2D1Bitmap1>,
+    render_cache: RenderCache,
     pub scale: f32,
     pub pixel_w: u32,
     pub pixel_h: u32,
@@ -177,6 +178,7 @@ impl GfxDevice {
             let fonts = FontManager::new()?;
             let icons = IconCache::new(d2d_factory.clone());
             let images = ImageCache::new(dc.clone());
+            let render_cache = RenderCache::new(&dc);
 
             let (pw, ph) =
                 crate::backend::display::scaled_size(LOGICAL_W as f64, LOGICAL_H as f64, scale as f64);
@@ -193,6 +195,7 @@ impl GfxDevice {
                 _dcomp_visual: None,
                 swap_chain: None,
                 target_bmp: None,
+                render_cache,
                 scale,
                 pixel_w: pw.max(1) as u32,
                 pixel_h: ph.max(1) as u32,
@@ -253,6 +256,7 @@ impl GfxDevice {
         self.scale = scale;
         self.pixel_w = pixel_w;
         self.pixel_h = pixel_h;
+        self.render_cache.clear_size_dependent();
         Ok(())
     }
 
@@ -294,6 +298,7 @@ impl GfxDevice {
                     &mut self.fonts,
                     &mut self.icons,
                     &mut self.images,
+                    &self.render_cache,
                     self.scale,
                     LOGICAL_W,
                     LOGICAL_H,
@@ -388,6 +393,7 @@ impl GfxDevice {
                     &mut self.fonts,
                     &mut self.icons,
                     &mut self.images,
+                    &self.render_cache,
                     self.scale,
                     w_dip,
                     h_dip,

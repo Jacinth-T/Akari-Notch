@@ -15,7 +15,6 @@ mod views;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Instant;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -49,16 +48,107 @@ use crate::state::DesignMode;
 use crate::ui::CursorKind;
 
 const HOTKEY_ID: i32 = 1;
-const TIMER_ANIM: usize = 1;
 const TIMER_PERIODIC: usize = 2;
+const WM_APP_VSYNC: u32 = 0x8000 + 104;
+
+struct VsyncPacer {
+    state: std::sync::Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl VsyncPacer {
+    fn spawn(hwnd: HWND) -> Self {
+        let state = std::sync::Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
+        let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let st2 = std::sync::Arc::clone(&state);
+        let p2 = std::sync::Arc::clone(&pending);
+        let hwnd_raw = hwnd.0 as isize;
+        let _ = std::thread::Builder::new()
+            .name("notch-vsync".into())
+            .spawn(move || {
+                loop {
+                    {
+                        let (lock, cvar) = &*st2;
+                        let Ok(mut guard) = lock.lock() else { return };
+                        while !guard.0 && !guard.1 {
+                            match cvar.wait(guard) {
+                                Ok(g) => guard = g,
+                                Err(_) => return,
+                            }
+                        }
+                        if guard.1 {
+                            return;
+                        }
+                    }
+                    let ok = unsafe { windows::Win32::Graphics::Dwm::DwmFlush().is_ok() };
+                    if !ok {
+                        std::thread::sleep(std::time::Duration::from_millis(16));
+                    }
+                    let active = st2.0.lock().map(|g| g.0 && !g.1).unwrap_or(false);
+                    if active && !p2.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                Some(HWND(hwnd_raw as *mut _)),
+                                WM_APP_VSYNC,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+        Self { state, pending }
+    }
+
+    fn set_active(&self, active: bool) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            if guard.0 != active {
+                guard.0 = active;
+                if active {
+                    cvar.notify_one();
+                }
+            }
+        }
+    }
+
+    fn stop(&self) {
+        let (lock, cvar) = &*self.state;
+        if let Ok(mut guard) = lock.lock() {
+            guard.0 = false;
+            guard.1 = true;
+            cvar.notify_all();
+        }
+    }
+}
+
+fn qpc_now() -> i64 {
+    let mut c = 0i64;
+    unsafe {
+        let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut c);
+    }
+    c
+}
+
+fn qpc_freq() -> f64 {
+    static FREQ: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *FREQ.get_or_init(|| {
+        let mut f = 0i64;
+        unsafe {
+            let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut f);
+        }
+        if f > 0 { f as f64 } else { 1_000_000.0 }
+    })
+}
 
 struct WindowState {
     app: App,
     gfx: GfxDevice,
     tray: tray::Tray,
     rx: mpsc::Receiver<AppEvent>,
+    vsync: VsyncPacer,
     anim_running: bool,
-    last_frame_at: Instant,
+    last_frame_qpc: i64,
 }
 
 thread_local! {
@@ -279,8 +369,9 @@ fn main() {
             gfx,
             tray: tray_mut,
             rx,
+            vsync: VsyncPacer::spawn(hwnd),
             anim_running: false,
-            last_frame_at: Instant::now(),
+            last_frame_qpc: qpc_now(),
         });
     });
 
@@ -381,15 +472,11 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
         }
         if anim && !st.anim_running {
             st.anim_running = true;
-            st.last_frame_at = Instant::now();
-            unsafe {
-                let _ = SetTimer(Some(hwnd), TIMER_ANIM, 16, None);
-            }
+            st.last_frame_qpc = qpc_now();
+            st.vsync.set_active(true);
         } else if !anim && st.anim_running {
             st.anim_running = false;
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_ANIM);
-            }
+            st.vsync.set_active(false);
         }
     });
     if should_quit {
@@ -764,22 +851,25 @@ unsafe extern "system" fn wnd_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_APP_VSYNC => {
+            let dt = WIN_STATE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(st) = b.as_mut() {
+                        st.vsync.pending.store(false, std::sync::atomic::Ordering::Release);
+                        let now = qpc_now();
+                        let elapsed = (now.saturating_sub(st.last_frame_qpc) as f64 / qpc_freq()) as f32;
+                        st.last_frame_qpc = now;
+                        return elapsed.clamp(0.001, 0.05);
+                    }
+                }
+                0.016
+            });
+            render_and_schedule(hwnd, dt);
+            LRESULT(0)
+        }
         WM_TIMER => {
             let id = wparam.0;
-            if id == TIMER_ANIM {
-                let dt = WIN_STATE.with(|cell| {
-                    if let Ok(mut b) = cell.try_borrow_mut() {
-                        if let Some(st) = b.as_mut() {
-                            let now = Instant::now();
-                            let dt = now.duration_since(st.last_frame_at).as_secs_f32().clamp(0.001, 0.05);
-                            st.last_frame_at = now;
-                            return dt;
-                        }
-                    }
-                    0.016
-                });
-                render_and_schedule(hwnd, dt);
-            } else if id == TIMER_PERIODIC {
+            if id == TIMER_PERIODIC {
                 perf::maybe_flush_window();
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
@@ -805,8 +895,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            WIN_STATE.with(|cell| {
+                if let Ok(b) = cell.try_borrow() {
+                    if let Some(st) = b.as_ref() {
+                        st.vsync.stop();
+                    }
+                }
+            });
             drop_target::unregister(hwnd);
-            let _ = KillTimer(Some(hwnd), TIMER_ANIM);
             let _ = KillTimer(Some(hwnd), TIMER_PERIODIC);
             PostQuitMessage(0);
             LRESULT(0)

@@ -127,19 +127,60 @@ pub enum Align { Left, Center, Right }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VAlign { Top, Middle, Bottom }
 
+pub struct RenderCache {
+    pub brush: Option<ID2D1SolidColorBrush>,
+    pub layer: Option<windows::Win32::Graphics::Direct2D::ID2D1Layer>,
+    pub shadow_fx: std::cell::RefCell<Option<windows::Win32::Graphics::Direct2D::ID2D1Effect>>,
+    pub shadow_scratch: std::cell::RefCell<Option<(u32, u32, ID2D1Bitmap1)>>,
+    pub notch_shadows: std::cell::RefCell<(
+        Vec<NotchShadowEntry>,
+        usize,
+    )>,
+}
+
+pub struct NotchShadowEntry {
+    key: (i32, i32, i32, i32, i32, i32, i32, i32),
+    bmp: ID2D1Bitmap1,
+    ox: f32,
+    oy: f32,
+    lw: f32,
+    lh: f32,
+}
+
+impl RenderCache {
+    pub fn new(dc: &ID2D1DeviceContext) -> Self {
+        let brush = unsafe { dc.CreateSolidColorBrush(&Color::WHITE.to_d2d(), None).ok() };
+        let layer = unsafe { dc.CreateLayer(None).ok() };
+        Self {
+            brush,
+            layer,
+            shadow_fx: std::cell::RefCell::new(None),
+            shadow_scratch: std::cell::RefCell::new(None),
+            notch_shadows: std::cell::RefCell::new((Vec::new(), 0)),
+        }
+    }
+
+    pub fn clear_size_dependent(&self) {
+        *self.shadow_scratch.borrow_mut() = None;
+        let mut ns = self.notch_shadows.borrow_mut();
+        ns.0.clear();
+        ns.1 = 0;
+    }
+}
+
 pub struct Canvas<'a> {
     pub dc: &'a ID2D1DeviceContext,
     pub factory: &'a ID2D1Factory1,
     pub fonts: &'a mut FontManager,
     pub icons: &'a mut IconCache,
     pub images: &'a mut ImageCache,
+    pub cache: &'a RenderCache,
     pub scale: f32,
     pub w: f32,
     pub h: f32,
     transforms: Vec<Matrix3x2>,
     layer_depth: usize,
     opacity_stack: Vec<f32>,
-    brush: Option<ID2D1SolidColorBrush>,
 }
 
 impl<'a> Canvas<'a> {
@@ -150,25 +191,24 @@ impl<'a> Canvas<'a> {
         fonts: &'a mut FontManager,
         icons: &'a mut IconCache,
         images: &'a mut ImageCache,
+        cache: &'a RenderCache,
         scale: f32,
         w: f32,
         h: f32,
     ) -> Self {
-        let brush = unsafe { dc.CreateSolidColorBrush(&Color::WHITE.to_d2d(), None).ok() };
-        crate::perf::inc_brush();
         Self {
             dc,
             factory,
             fonts,
             icons,
             images,
+            cache,
             scale,
             w,
             h,
             transforms: Vec::new(),
             layer_depth: 0,
             opacity_stack: vec![1.0],
-            brush,
         }
     }
 
@@ -188,7 +228,7 @@ impl<'a> Canvas<'a> {
     }
 
     fn set_brush(&self, color: Color) -> Option<&ID2D1SolidColorBrush> {
-        let b = self.brush.as_ref()?;
+        let b = self.cache.brush.as_ref()?;
         let mut c = color;
         c.a *= self.current_opacity();
         unsafe { b.SetColor(&c.to_d2d()); }
@@ -238,7 +278,11 @@ impl<'a> Canvas<'a> {
     pub fn with_clip_rounded<F: FnOnce(&mut Self)>(&mut self, rect: Rect, r_tl: f32, r_tr: f32, r_br: f32, r_bl: f32, f: F) {
         if let Some(geom) = self.make_rrect_geom(rect, r_tl, r_tr, r_br, r_bl) {
             unsafe {
-                let layer = self.dc.CreateLayer(None).ok();
+                let layer = if self.layer_depth == 0 {
+                    self.cache.layer.as_ref()
+                } else {
+                    None
+                };
                 let params = D2D1_LAYER_PARAMETERS1 {
                     contentBounds: rect.to_d2d(),
                     geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().cast().unwrap())),
@@ -248,7 +292,7 @@ impl<'a> Canvas<'a> {
                     opacityBrush: std::mem::ManuallyDrop::new(None),
                     layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                 };
-                self.dc.PushLayer(&params, layer.as_ref());
+                self.dc.PushLayer(&params, layer);
                 crate::perf::inc_layer();
                 self.layer_depth += 1;
                 f(self);
@@ -605,11 +649,186 @@ impl<'a> Canvas<'a> {
         let Some(geom) = self.make_notch_geom(body, r, ear) else { return };
         if shadow_opacity > 0.01 {
             // Soft floating shadow matching CSS `0 18px 40px -10px rgb(0 0 0 / 0.7), 0 4px 12px rgb(0 0 0 / 0.35)`.
-            self.draw_geom_shadow(&geom, body, ear, 0.0, 14.0, 16.0, Color::rgba(0, 0, 0, 0.65 * shadow_opacity));
-            self.draw_geom_shadow(&geom, body, ear, 0.0, 4.0, 6.0, Color::rgba(0, 0, 0, 0.35 * shadow_opacity));
+            self.draw_cached_notch_shadow(&geom, body, r, ear, 0.0, 14.0, 16.0, 0.65 * shadow_opacity);
+            self.draw_cached_notch_shadow(&geom, body, r, ear, 0.0, 4.0, 6.0, 0.35 * shadow_opacity);
         }
         let Some(b) = self.set_brush(Color::BLACK) else { return };
         unsafe { self.dc.FillGeometry(&geom, b, None); }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cached_notch_shadow(
+        &self,
+        geom: &ID2D1PathGeometry,
+        bounds: Rect,
+        r: f32,
+        ear: f32,
+        ox: f32,
+        oy: f32,
+        sigma: f32,
+        alpha: f32,
+    ) {
+        if self.layer_depth > 0 || alpha * self.current_opacity() <= 0.002 {
+            return;
+        }
+        let key = (
+            (bounds.w * 2.0).round() as i32,
+            (bounds.h * 2.0).round() as i32,
+            (r * 2.0).round() as i32,
+            (ear * 2.0).round() as i32,
+            (self.scale * 100.0).round() as i32,
+            (ox * 10.0).round() as i32,
+            (oy * 10.0).round() as i32,
+            (sigma * 10.0).round() as i32,
+        );
+        if let Some(entry) = self.cache.notch_shadows.borrow().0.iter().find(|e| e.key == key) {
+            let dest = Rect::new(bounds.x + entry.ox, bounds.y + entry.oy, entry.lw, entry.lh);
+            unsafe {
+                self.dc.DrawBitmap(
+                    &entry.bmp,
+                    Some(&dest.to_d2d()),
+                    (alpha * self.current_opacity()).clamp(0.0, 1.0),
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    None,
+                    None,
+                );
+            }
+            return;
+        }
+        let pad = (sigma * 3.0).ceil() + ear;
+        let lw = (bounds.w + pad * 2.0).max(1.0);
+        let lh = (bounds.h + pad * 2.0).max(1.0);
+        let pw = (lw * self.scale).ceil().max(1.0) as u32;
+        let ph = (lh * self.scale).ceil().max(1.0) as u32;
+        let origin_x = bounds.x - pad;
+        let origin_y = bounds.y - pad;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0 * self.scale,
+            dpiY: 96.0 * self.scale,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        unsafe {
+            let Ok(baked) = self.dc.CreateBitmap(
+                windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: pw, height: ph },
+                None,
+                0,
+                &props,
+            ) else {
+                self.draw_geom_shadow(geom, bounds, ear, ox, oy, sigma, Color::rgba(0, 0, 0, alpha));
+                return;
+            };
+            let scratch = self.acquire_shadow_scratch(pw, ph);
+            let Some(off) = scratch else { return };
+            let prev_target = self.dc.GetTarget().ok();
+            let mut prev_xf = Matrix3x2::identity();
+            self.dc.GetTransform(&mut prev_xf);
+
+            self.dc.SetTarget(&off);
+            self.dc.SetTransform(&Matrix3x2::translation(-origin_x, -origin_y));
+            self.dc.Clear(Some(&Color::TRANSPARENT.to_d2d()));
+            if let Some(br) = self.cache.brush.as_ref() {
+                br.SetColor(&Color::BLACK.to_d2d());
+                self.dc.FillGeometry(geom, br, None);
+            }
+
+            let mut fx_slot = self.cache.shadow_fx.borrow_mut();
+            if fx_slot.is_none() {
+                *fx_slot = self.dc.CreateEffect(&CLSID_D2D1Shadow).ok();
+            }
+            if let Some(ref fx) = *fx_slot {
+                crate::perf::inc_shadow();
+                if let Ok(off_img) = off.cast::<ID2D1Image>() {
+                    fx.SetInput(0, Some(&off_img), true);
+                    let _ = fx.SetValue(
+                        D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32,
+                        windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_FLOAT,
+                        &sigma.to_le_bytes(),
+                    );
+                    let c_bytes: [u8; 16] = std::mem::transmute([0.0f32, 0.0f32, 0.0f32, 1.0f32]);
+                    let _ = fx.SetValue(
+                        D2D1_SHADOW_PROP_COLOR.0 as u32,
+                        windows::Win32::Graphics::Direct2D::D2D1_PROPERTY_TYPE_VECTOR4,
+                        &c_bytes,
+                    );
+                    self.dc.SetTarget(&baked);
+                    self.dc.SetTransform(&Matrix3x2::identity());
+                    self.dc.Clear(Some(&Color::TRANSPARENT.to_d2d()));
+                    if let Ok(out) = fx.GetOutput() {
+                        self.dc.DrawImage(
+                            &out,
+                            Some(&pt(0.0, 0.0)),
+                            None,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            Default::default(),
+                        );
+                    }
+                    fx.SetInput(0, None, false);
+                }
+            }
+            drop(fx_slot);
+
+            self.dc.SetTarget(prev_target.as_ref());
+            self.dc.SetTransform(&prev_xf);
+
+            let rel_ox = -pad + ox;
+            let rel_oy = -pad + oy;
+            let dest = Rect::new(bounds.x + rel_ox, bounds.y + rel_oy, lw, lh);
+            self.dc.DrawBitmap(
+                &baked,
+                Some(&dest.to_d2d()),
+                (alpha * self.current_opacity()).clamp(0.0, 1.0),
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                None,
+                None,
+            );
+            let mut ns = self.cache.notch_shadows.borrow_mut();
+            const MAX_NOTCH_SHADOWS: usize = 24;
+            if ns.0.len() >= MAX_NOTCH_SHADOWS {
+                let idx = ns.1 % MAX_NOTCH_SHADOWS;
+                ns.1 = ns.1.wrapping_add(1);
+                if let Some(slot) = ns.0.get_mut(idx) {
+                    *slot = NotchShadowEntry { key, bmp: baked, ox: rel_ox, oy: rel_oy, lw, lh };
+                }
+            } else {
+                ns.0.push(NotchShadowEntry { key, bmp: baked, ox: rel_ox, oy: rel_oy, lw, lh });
+            }
+        }
+    }
+
+    fn acquire_shadow_scratch(&self, min_w: u32, min_h: u32) -> Option<ID2D1Bitmap1> {
+        let mut sc = self.cache.shadow_scratch.borrow_mut();
+        if let Some((sw, sh, ref bmp)) = *sc {
+            if sw >= min_w && sh >= min_h {
+                return Some(bmp.clone());
+            }
+        }
+        let pw = sc.as_ref().map(|(w, _, _)| *w).unwrap_or(0).max(min_w);
+        let ph = sc.as_ref().map(|(_, h, _)| *h).unwrap_or(0).max(min_h);
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0 * self.scale,
+            dpiY: 96.0 * self.scale,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let bmp = unsafe {
+            self.dc.CreateBitmap(
+                windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: pw, height: ph },
+                None,
+                0,
+                &props,
+            ).ok()?
+        };
+        *sc = Some((pw, ph, bmp.clone()));
+        Some(bmp)
     }
 
     /// Draws a rounded-rect drop shadow (for popovers, context menus, dragged tiles).
@@ -723,7 +942,7 @@ impl<'a> Canvas<'a> {
         let round_stroke = self.icons.round_stroke().cloned();
         let layers = self.icons.get(id, weight);
         unsafe {
-            if let Some(brush) = &self.brush {
+            if let Some(brush) = &self.cache.brush {
                 for layer in layers {
                     let mut c = color;
                     c.a *= op * layer.opacity;
