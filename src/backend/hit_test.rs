@@ -15,12 +15,39 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::app_ctx::{AppContext, AppEvent};
 use crate::backend::display::monitor_scale_for_hwnd;
 
-#[derive(Clone, Copy, Default, Debug)]
+pub const HIT_PAD_X: f32 = 16.0;
+pub const HIT_PAD_BOTTOM: f32 = 12.0;
+pub const HIT_PAD_TIGHT: f32 = 4.0;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct HitRect {
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
+}
+
+/// Computes the logical-DIP stay-open / click-through hit rect around the drawn notch body,
+/// matching `main:src/notch/Notch.tsx` (`px-4 pb-3` = 16 px sides, 12 px bottom; `px-1 pb-1` = 4 px in line mode).
+pub fn compute_hit_rect(
+    canvas_w: f32,
+    body_w: f32,
+    body_h: f32,
+    tight_hit: bool,
+    sticky_min_h: Option<f32>,
+) -> HitRect {
+    let pad_x = if tight_hit { HIT_PAD_TIGHT } else { HIT_PAD_X };
+    let pad_b = if tight_hit { HIT_PAD_TIGHT } else { HIT_PAD_BOTTOM };
+    let x = ((canvas_w - body_w) * 0.5 - pad_x) as f64;
+    let w = (body_w + pad_x * 2.0).max(0.0) as f64;
+    let h = (body_h + pad_b).max(sticky_min_h.unwrap_or(0.0)).max(0.0) as f64;
+    HitRect { x, y: 0.0, w, h }
+}
+
+/// Converts a physical screen cursor position to window-relative logical DIPs at `scale`.
+pub fn cursor_to_logical(cursor_x: i32, cursor_y: i32, win_left: i32, win_top: i32, scale: f64) -> (f64, f64) {
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    ((cursor_x - win_left) as f64 / s, (cursor_y - win_top) as f64 / s)
 }
 
 impl HitRect {
@@ -121,8 +148,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
                     last_scale = Some(scale);
                     last_ignore = None;
                 }
-                let x = (pt.x - wr.left) as f64 / scale;
-                let y = (pt.y - wr.top) as f64 / scale;
+                let (x, y) = cursor_to_logical(pt.x, pt.y, wr.left, wr.top, scale);
                 let rect = *state.rect.lock().unwrap_or_else(|e| e.into_inner());
                 let dragging =
                     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
@@ -190,4 +216,46 @@ pub fn spawn(ctx: Arc<AppContext>) {
             }
         })
         .ok();
+}
+
+#[cfg(test)]
+mod fix_d_hit_rect_tests {
+    use super::{compute_hit_rect, cursor_to_logical, HIT_PAD_BOTTOM, HIT_PAD_TIGHT, HIT_PAD_X};
+
+    #[test]
+    fn hit_rect_padding_and_scale_match_all_dpis() {
+        let r = compute_hit_rect(760.0, 520.0, 252.0, false, None);
+        assert_eq!((r.x, r.y, r.w, r.h), (104.0, 0.0, 552.0, 264.0));
+        assert_eq!(r.x, ((760.0 - 520.0) * 0.5 - HIT_PAD_X) as f64);
+        assert_eq!(r.h, (252.0 + HIT_PAD_BOTTOM) as f64);
+
+        let tight = compute_hit_rect(760.0, 150.0, 5.0, true, None);
+        assert_eq!((tight.x, tight.w, tight.h), (301.0, 158.0, (5.0 + HIT_PAD_TIGHT) as f64));
+
+        let sticky = compute_hit_rect(760.0, 520.0, 192.0, false, Some(452.0));
+        assert_eq!(sticky.h, 452.0);
+
+        for scale in [1.0_f64, 1.25, 1.5, 2.0] {
+            let win_left = 100;
+            let win_top = 0;
+            let left_inside = win_left + (r.x * scale).ceil() as i32;
+            let left_outside = win_left + (r.x * scale).floor() as i32 - 1;
+            let right_inside = win_left + ((r.x + r.w) * scale).floor() as i32;
+            let right_outside = win_left + ((r.x + r.w) * scale).ceil() as i32 + 1;
+            let bottom_inside = win_top + (r.h * scale).floor() as i32;
+            let bottom_outside = win_top + (r.h * scale).ceil() as i32 + 1;
+
+            let (lx_in, ly) = cursor_to_logical(left_inside, bottom_inside, win_left, win_top, scale);
+            let (lx_out, _) = cursor_to_logical(left_outside, bottom_inside, win_left, win_top, scale);
+            let (rx_in, _) = cursor_to_logical(right_inside, bottom_inside, win_left, win_top, scale);
+            let (rx_out, _) = cursor_to_logical(right_outside, bottom_inside, win_left, win_top, scale);
+            let (_, by_out) = cursor_to_logical(left_inside, bottom_outside, win_left, win_top, scale);
+
+            assert!(r.contains(lx_in, ly), "scale={scale} left/bottom inside");
+            assert!(!r.contains(lx_out, ly), "scale={scale} left outside");
+            assert!(r.contains(rx_in, ly), "scale={scale} right inside");
+            assert!(!r.contains(rx_out, ly), "scale={scale} right outside");
+            assert!(!r.contains(lx_in, by_out), "scale={scale} bottom outside");
+        }
+    }
 }

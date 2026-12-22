@@ -56,12 +56,10 @@ pub fn draw_notch(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App) {
 
     let body = Rect::new((canvas.w - w) * 0.5, 0.0, w, h);
 
-    // Hit zone reported to hit_test.rs (Fitts margin)
+    // Hit zone reported to hit_test.rs (Fitts margin, shared pure helper)
     let tight_hit = line || (line_idle && app.status != NotchStatus::Open);
-    let pad_x = if tight_hit { 4.0 } else { 16.0 };
-    let pad_b = if tight_hit { 4.0 } else { 12.0 };
-    let hit_h = (h + pad_b).max(app.sticky_min_h.unwrap_or(0.0));
-    app.current_hit_rect = Rect::new(body.x - pad_x, 0.0, w + pad_x * 2.0, hit_h);
+    let hr = crate::backend::hit_test::compute_hit_rect(canvas.w, w, h, tight_hit, app.sticky_min_h);
+    app.current_hit_rect = Rect::new(hr.x as f32, hr.y as f32, hr.w as f32, hr.h as f32);
 
     let root_op = if focus && !line { 0.5 } else { 1.0 };
     canvas.push_opacity(root_op);

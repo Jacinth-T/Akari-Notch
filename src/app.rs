@@ -607,16 +607,26 @@ impl App {
         if self.active_tab == tab {
             return;
         }
+        let (_, old_h) = self.active_tab_size();
         self.prev_tab = self.active_tab.clone();
         self.active_tab = tab.to_string();
+        let (_, new_h) = self.active_tab_size();
         self.select_popup = None;
         self.context_menu = None;
-        self.sticky_min_h = None;
+        if self.status == NotchStatus::Open && new_h < old_h {
+            // Keep the bottom hit edge sticky when shrinking tabs (matching main useStickyHeight).
+            let floor_h = old_h + hit_test::HIT_PAD_BOTTOM;
+            self.sticky_min_h = Some(self.sticky_min_h.unwrap_or(0.0).max(floor_h));
+        } else if self.status != NotchStatus::Open {
+            self.sticky_min_h = None;
+        }
         self.focus_input(None);
         if self.status == NotchStatus::Open {
             self.on_tab_entered(self.has_kb_focus);
             self.update_shape_targets(false);
         }
+        self.refresh_hit_rect();
+        self.sync_hit_test();
         self.needs_render = true;
     }
 
@@ -782,9 +792,37 @@ impl App {
         }
     }
 
+    pub fn refresh_hit_rect(&mut self) {
+        let focus = self.persisted.focus_mode;
+        let line = focus && self.persisted.settings.display.focus_style == FocusStyle::Line;
+        let live_id = self.live_activity_id();
+        let slim_fs = self.persisted.settings.display.visibility == VisibilityMode::SlimFullscreen
+            && self.system.fullscreen
+            && live_id != Some("system");
+        let idle_line = !focus
+            && (if slim_fs { IdleStyle::Line } else { self.persisted.settings.display.idle_style })
+                == IdleStyle::Line;
+        let alert = idle_line && self.persisted.timer.finished;
+        let line_idle = idle_line && !alert;
+        let tight_hit = line || (line_idle && self.status != NotchStatus::Open);
+        let hr = hit_test::compute_hit_rect(
+            crate::gfx::device::LOGICAL_W,
+            self.shape_w.value,
+            self.shape_h.value,
+            tight_hit,
+            self.sticky_min_h,
+        );
+        self.current_hit_rect = Rect::new(hr.x as f32, hr.y as f32, hr.w as f32, hr.h as f32);
+    }
+
     pub fn sync_hit_test(&mut self) {
         let r = self.current_hit_rect;
-        let tup = (r.x as i32, r.y as i32, r.w as i32, r.h as i32);
+        let tup = (
+            (r.x * 10.0).round() as i32,
+            (r.y * 10.0).round() as i32,
+            (r.w * 10.0).round() as i32,
+            (r.h * 10.0).round() as i32,
+        );
         if tup != self.last_hit_sent {
             self.last_hit_sent = tup;
             self.ctx.hit_test.set_hit_rect(hit_test::HitRect {
@@ -2448,6 +2486,14 @@ impl App {
     pub fn handle_pointer_move(&mut self, x: f32, y: f32) {
         self.ui.mx = x;
         self.ui.my = y;
+        if self.sticky_min_h.is_some() && self.status == NotchStatus::Open {
+            let (_, cur_h) = self.active_tab_size();
+            if y <= cur_h + hit_test::HIT_PAD_BOTTOM - 2.0 {
+                self.sticky_min_h = None;
+                self.refresh_hit_rect();
+                self.sync_hit_test();
+            }
+        }
 
         // Window drag offset update
         if self.dragging_window {
@@ -3295,6 +3341,7 @@ impl App {
             anim = true;
         }
 
+        self.refresh_hit_rect();
         self.sync_hit_test();
         if anim {
             self.needs_render = true;
