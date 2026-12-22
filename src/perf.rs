@@ -361,6 +361,7 @@ fn flush_window(st: &mut PerfState, now: Instant) {
     };
     let max_int = intervals.last().copied().unwrap_or(0.0);
     let over_20 = intervals.iter().filter(|&&v| v > 20.0).count();
+    let over_25 = intervals.iter().filter(|&&v| v > 25.0).count();
     let avg_dt = st.samples.iter().map(|s| s.dt_ms).sum::<f64>() / n as f64;
     let avg_draw = st.samples.iter().map(|s| s.draw_cpu_ms).sum::<f64>() / n as f64;
     let avg_pres = st.samples.iter().map(|s| s.present_ms).sum::<f64>() / n as f64;
@@ -375,7 +376,7 @@ fn flush_window(st: &mut PerfState, now: Instant) {
     write_line(
         st,
         &format!(
-            "PERF frames={n} int_avg={avg_int:.2}ms int_p95={p95_int:.2}ms int_max={max_int:.2}ms dt_avg={avg_dt:.2}ms draw_avg={avg_draw:.2}ms present_avg={avg_pres:.2}ms over20={over_20} counts(sh={avg_sh:.1} bl={avg_bl:.1} ly={avg_ly:.1} cl={avg_cl:.1} tx={avg_tx:.1} br={avg_br:.1} ge={avg_ge:.1})"
+            "PERF frames={n} int_avg={avg_int:.2}ms int_p95={p95_int:.2}ms int_max={max_int:.2}ms dt_avg={avg_dt:.2}ms draw_avg={avg_draw:.2}ms present_avg={avg_pres:.2}ms over20={over_20} over25={over_25} counts(sh={avg_sh:.1} bl={avg_bl:.1} ly={avg_ly:.1} cl={avg_cl:.1} tx={avg_tx:.1} br={avg_br:.1} ge={avg_ge:.1})"
         ),
     );
     st.samples.clear();

@@ -42,7 +42,7 @@ use crate::app::App;
 use crate::app_ctx::{AppContext, AppEvent, WM_APP_EVENT, WM_APP_OPEN, WM_APP_TRAY};
 use crate::app_types::NotchStatus;
 use crate::backend::{apps, audio, clipboard, display, hit_test, media};
-use crate::gfx::device::{GfxDevice, LOGICAL_H, LOGICAL_W};
+use crate::gfx::device::{GfxDevice, LOGICAL_H, LOGICAL_W, MAX_FPS};
 use crate::platform::{autostart, drop_target, single_instance, tray};
 use crate::state::DesignMode;
 use crate::ui::CursorKind;
@@ -51,26 +51,90 @@ const HOTKEY_ID: i32 = 1;
 const TIMER_PERIODIC: usize = 2;
 const WM_APP_VSYNC: u32 = 0x8000 + 104;
 
+/// Tracks a vsync-aligned frame deadline so high-refresh displays (e.g. 144 Hz)
+/// stay locked to `MAX_FPS` without tearing or skipping down to 48 fps.
+struct FrameRateCap {
+    period_s: f64,
+    next_deadline_s: Option<f64>,
+    last_vsync_s: Option<f64>,
+    est_vsync_s: f64,
+}
+
+impl FrameRateCap {
+    fn new(max_fps: u32) -> Self {
+        let fps = max_fps.max(1) as f64;
+        Self {
+            period_s: 1.0 / fps,
+            next_deadline_s: None,
+            last_vsync_s: None,
+            est_vsync_s: 1.0 / 60.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.next_deadline_s = None;
+        self.last_vsync_s = None;
+    }
+
+    fn on_vsync(&mut self, now_s: f64) -> bool {
+        if let Some(prev) = self.last_vsync_s {
+            let gap = now_s - prev;
+            if gap > 0.002 && gap < 0.05 {
+                self.est_vsync_s = self.est_vsync_s * 0.75 + gap * 0.25;
+            }
+        }
+        self.last_vsync_s = Some(now_s);
+
+        let Some(deadline) = self.next_deadline_s else {
+            self.next_deadline_s = Some(now_s + self.period_s);
+            return true;
+        };
+        let slack = (self.est_vsync_s * 0.5).clamp(0.001, self.period_s * 0.45);
+        if now_s + slack < deadline {
+            return false;
+        }
+        let next = deadline + self.period_s;
+        self.next_deadline_s = Some(if now_s - deadline > self.period_s {
+            now_s + self.period_s
+        } else {
+            next
+        });
+        true
+    }
+
+    fn note_external_render(&mut self, rendered_at_s: f64) {
+        self.next_deadline_s = Some(rendered_at_s + self.period_s);
+    }
+}
+
 struct VsyncPacer {
     state: std::sync::Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
     pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    last_render_qpc: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl VsyncPacer {
     fn spawn(hwnd: HWND) -> Self {
         let state = std::sync::Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
         let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let last_render_qpc = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
         let st2 = std::sync::Arc::clone(&state);
         let p2 = std::sync::Arc::clone(&pending);
+        let lr2 = std::sync::Arc::clone(&last_render_qpc);
         let hwnd_raw = hwnd.0 as isize;
         let _ = std::thread::Builder::new()
             .name("notch-vsync".into())
             .spawn(move || {
+                let mut cap = FrameRateCap::new(MAX_FPS);
+                let mut seen_render_qpc = 0i64;
+                let freq = qpc_freq();
                 loop {
-                    {
+                    let woke_from_idle = {
                         let (lock, cvar) = &*st2;
                         let Ok(mut guard) = lock.lock() else { return };
+                        let mut slept = false;
                         while !guard.0 && !guard.1 {
+                            slept = true;
                             match cvar.wait(guard) {
                                 Ok(g) => guard = g,
                                 Err(_) => return,
@@ -79,13 +143,30 @@ impl VsyncPacer {
                         if guard.1 {
                             return;
                         }
+                        slept
+                    };
+                    if woke_from_idle {
+                        cap.reset();
                     }
                     let ok = unsafe { windows::Win32::Graphics::Dwm::DwmFlush().is_ok() };
                     if !ok {
                         std::thread::sleep(std::time::Duration::from_millis(16));
                     }
                     let active = st2.0.lock().map(|g| g.0 && !g.1).unwrap_or(false);
-                    if active && !p2.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    if !active {
+                        cap.reset();
+                        continue;
+                    }
+                    let ext_qpc = lr2.load(std::sync::atomic::Ordering::Acquire);
+                    if ext_qpc != 0 && ext_qpc != seen_render_qpc {
+                        seen_render_qpc = ext_qpc;
+                        cap.note_external_render(ext_qpc as f64 / freq);
+                    }
+                    let now_s = qpc_now() as f64 / freq;
+                    if !cap.on_vsync(now_s) {
+                        continue;
+                    }
+                    if !p2.swap(true, std::sync::atomic::Ordering::AcqRel) {
                         unsafe {
                             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                                 Some(HWND(hwnd_raw as *mut _)),
@@ -97,7 +178,11 @@ impl VsyncPacer {
                     }
                 }
             });
-        Self { state, pending }
+        Self { state, pending, last_render_qpc }
+    }
+
+    fn note_render(&self, qpc: i64) {
+        self.last_render_qpc.store(qpc, std::sync::atomic::Ordering::Release);
     }
 
     fn set_active(&self, active: bool) {
@@ -464,7 +549,14 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
             should_quit = true;
             return;
         }
-        if st.app.needs_render || anim {
+        let should_draw_now = if st.anim_running && dt <= 0.0 {
+            let now_qpc = qpc_now();
+            let since_last = now_qpc.saturating_sub(st.last_frame_qpc) as f64 / qpc_freq();
+            since_last >= (1.0 / MAX_FPS as f64) * 0.85
+        } else {
+            st.app.needs_render || anim
+        };
+        if should_draw_now && (st.app.needs_render || anim) {
             st.app.needs_render = false;
             let mut ui = std::mem::take(&mut st.app.ui);
             let render_res = st.gfx.render(dt, |canvas| {
@@ -472,6 +564,11 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
                 views::draw_notch(canvas, &mut ui, &mut st.app);
             });
             st.app.ui = ui;
+            if dt <= 0.0 && anim {
+                let now_qpc = qpc_now();
+                st.last_frame_qpc = now_qpc;
+                st.vsync.note_render(now_qpc);
+            }
             if let Err(err) = render_res {
                 if GfxDevice::is_device_lost_error(&err) {
                     recreate_scale = Some(target_scale);
@@ -1015,5 +1112,29 @@ mod batch1_input_tests {
         assert!(!should_handle_sys_key(0x73, true)); // Alt+F4
         assert!(!should_handle_sys_key(0x20, true)); // Alt+Space
         assert!(!should_handle_sys_key(0x79, false)); // F10
+    }
+
+    #[test]
+    fn frame_pacer_targets_60fps_on_60_120_144hz() {
+        for hz in [60.0f64, 120.0, 144.0] {
+            let mut cap = super::FrameRateCap::new(super::MAX_FPS);
+            let step = 1.0 / hz;
+            let mut emitted = Vec::new();
+            let mut t = 0.0;
+            while t <= 2.0 {
+                if cap.on_vsync(t) {
+                    emitted.push(t);
+                }
+                t += step;
+            }
+            let span = emitted.last().copied().unwrap_or(1.0) - emitted.first().copied().unwrap_or(0.0);
+            let fps = (emitted.len().saturating_sub(1)) as f64 / span;
+            assert!((fps - 60.0).abs() <= 2.0, "hz={hz} fps={fps}");
+            let max_gap_ms = emitted
+                .windows(2)
+                .filter_map(|w| if let [a, b] = w { Some((b - a) * 1000.0) } else { None })
+                .fold(0.0f64, f64::max);
+            assert!(max_gap_ms <= 22.0, "hz={hz} max_gap_ms={max_gap_ms}");
+        }
     }
 }
