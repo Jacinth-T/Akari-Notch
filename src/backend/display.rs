@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-    MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -232,6 +232,78 @@ pub fn display_apply(config: Config, ctx: &AppContext) {
     }
 }
 
+/// Preserves the configured horizontal offset only on the configured monitor.
+pub fn offset_for_monitor(
+    config_monitor: Option<&str>,
+    target_monitor: &str,
+    configured_offset: f64,
+    target_is_primary: bool,
+) -> f64 {
+    match config_monitor {
+        Some(name) if name == target_monitor => configured_offset,
+        None if target_is_primary => configured_offset,
+        _ => 0.0,
+    }
+}
+
+/// Repositions the notch onto the monitor implied by a `WM_DPICHANGED` suggested rect
+/// (or the window's current monitor), keeping it flush-top and centered at `scale`.
+pub fn place_on_suggested_monitor(
+    hwnd: HWND,
+    suggested: Option<RECT>,
+    scale: f32,
+    state: &DisplayState,
+) {
+    if is_placing() {
+        return;
+    }
+    IN_PLACE_HWND.with(|f| f.set(true));
+    let _guard = PlaceGuard;
+
+    let (wanted, configured_offset) = {
+        let c = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        (c.monitor.clone(), c.offset)
+    };
+    let mut info = MONITORINFOEXW {
+        monitorInfo: MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let ok = unsafe {
+        let hmon = match suggested {
+            Some(sr) => MonitorFromRect(&sr, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+        };
+        GetMonitorInfoW(hmon, &mut info as *mut _ as *mut MONITORINFO).as_bool()
+    };
+    if !ok {
+        return;
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    let name = String::from_utf16_lossy(info.szDevice.get(..len).unwrap_or(&[]));
+    let primary = (info.monitorInfo.dwFlags & 1) != 0;
+    let offset = offset_for_monitor(wanted.as_deref(), &name, configured_offset, primary);
+    let m = info.monitorInfo.rcMonitor;
+    let (x, y, w, h) = compute_placement(
+        m.left,
+        m.top,
+        m.right - m.left,
+        760.0,
+        560.0,
+        scale as f64,
+        offset,
+    );
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+    }
+}
+
 /// Centered and flush at the top of the chosen monitor (primary otherwise).
 pub fn place_hwnd(hwnd: HWND, state: &DisplayState) {
     if is_placing() {
@@ -417,5 +489,20 @@ mod tests {
             compute_placement(1920, 0, 2560, 760.0, 560.0, 1.0, f64::NAN),
             (1920 + (2560 - 760) / 2, 0, 760, 560)
         );
+    }
+
+    #[test]
+    fn offset_only_applies_to_configured_monitor() {
+        use super::offset_for_monitor;
+        assert_eq!(
+            offset_for_monitor(Some("\\\\.\\DISPLAY1"), "\\\\.\\DISPLAY1", 30.0, true),
+            30.0
+        );
+        assert_eq!(
+            offset_for_monitor(Some("\\\\.\\DISPLAY1"), "\\\\.\\DISPLAY5", 30.0, false),
+            0.0
+        );
+        assert_eq!(offset_for_monitor(None, "\\\\.\\DISPLAY1", -20.0, true), -20.0);
+        assert_eq!(offset_for_monitor(None, "\\\\.\\DISPLAY5", -20.0, false), 0.0);
     }
 }

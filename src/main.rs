@@ -812,7 +812,13 @@ unsafe extern "system" fn wnd_proc(
                         applied = true;
                         let _ = st.gfx.set_scale(scale);
                         if !display::is_placing() {
-                            display::place_hwnd(hwnd, &st.app.ctx.display);
+                            let suggested = (lparam.0 != 0).then(|| *(lparam.0 as *const RECT));
+                            display::place_on_suggested_monitor(
+                                hwnd,
+                                suggested,
+                                scale,
+                                &st.app.ctx.display,
+                            );
                         }
                         st.app.ctx.hit_test.refresh();
                         st.app.needs_render = true;
