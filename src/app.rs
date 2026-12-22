@@ -3414,6 +3414,17 @@ impl App {
             });
         }
 
+        // Live system volume poll (every 1s while Overview or Media mixer is visible, matching main)
+        let vol_visible = self.status == NotchStatus::Open
+            && (self.active_tab == "overview" || (self.active_tab == "media" && self.media.mixer_open));
+        if vol_visible
+            && !self.overview.dragging_vol
+            && self.active_slider.is_none()
+            && now.duration_since(self.last_controls_poll) >= Duration::from_secs(1)
+        {
+            self.poll_volume();
+        }
+
         // System stats poll (1s when open/gaming live, 3s when enabled in background)
         let sys_fast = (self.status == NotchStatus::Open && self.active_tab == "system") || self.gaming_live();
         let sys_enabled = self.persisted.settings.tool_enabled("system")
@@ -3680,20 +3691,57 @@ impl App {
     }
 
     fn poll_controls(&mut self) {
+        self.last_controls_poll = Instant::now();
         let ctx = self.ctx.clone();
         self.ctx.spawn_async(async move {
             let vol = controls::volume_get().await.ok();
             let foc = controls::focus_get().await;
             ctx.dispatch(move |app| {
+                let mut dirty = false;
                 if !app.overview.dragging_vol {
                     if let Some(v) = vol {
-                        app.overview.volume = Some(v.clone());
-                        app.media.system_vol = Some(v);
+                        let changed = app.overview.volume.as_ref().is_none_or(|old| {
+                            (old.level - v.level).abs() >= 0.004 || old.muted != v.muted
+                        });
+                        if changed {
+                            app.overview.volume = Some(v.clone());
+                            app.media.system_vol = Some(v);
+                            dirty = true;
+                        }
                     }
                 }
-                app.overview.focus = Some(foc);
-                app.needs_render = true;
+                let foc_changed = app.overview.focus.as_ref().is_none_or(|old| {
+                    old.active != foc.active || old.kind != foc.kind
+                });
+                if foc_changed {
+                    app.overview.focus = Some(foc);
+                    dirty = true;
+                }
+                if dirty {
+                    app.needs_render = true;
+                }
             });
+        });
+    }
+
+    fn poll_volume(&mut self) {
+        self.last_controls_poll = Instant::now();
+        let ctx = self.ctx.clone();
+        self.ctx.spawn_async(async move {
+            if let Ok(v) = controls::volume_get().await {
+                ctx.dispatch(move |app| {
+                    if !app.overview.dragging_vol && app.active_slider.is_none() {
+                        let changed = app.overview.volume.as_ref().is_none_or(|old| {
+                            (old.level - v.level).abs() >= 0.004 || old.muted != v.muted
+                        });
+                        if changed {
+                            app.overview.volume = Some(v.clone());
+                            app.media.system_vol = Some(v);
+                            app.needs_render = true;
+                        }
+                    }
+                });
+            }
         });
     }
 
