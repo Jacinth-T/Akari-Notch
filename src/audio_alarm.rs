@@ -149,7 +149,7 @@ pub fn play_alarm(sound: AlarmSound, volume: f32, duration_secs: i32) {
         *guard = Some(ActiveAlarm { stop_flag });
     }
 
-    let vol = volume.clamp(0.0, 1.0) * 0.5;
+    let vol = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 0.7 } * 0.5;
     std::thread::Builder::new()
         .name("notch-alarm".into())
         .spawn(move || {

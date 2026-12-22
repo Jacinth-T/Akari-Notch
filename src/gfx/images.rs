@@ -89,7 +89,9 @@ impl ImageCache {
     }
 
     fn insert(&mut self, key: String, bmp: Option<CachedBitmap>) {
-        if self.map.len() >= MAX_ENTRIES {
+        if self.map.contains_key(&key) {
+            self.order.retain(|k| k != &key);
+        } else if self.map.len() >= MAX_ENTRIES {
             if let Some(oldest) = self.order.pop_front() {
                 self.map.remove(&oldest);
             }

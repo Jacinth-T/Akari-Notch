@@ -547,6 +547,12 @@ pub struct Scan {
     pub account: String,
 }
 
+pub fn vault_discard_scan(ctx: &AppContext) {
+    if let Ok(mut p) = ctx.vault.pending.lock() {
+        *p = None;
+    }
+}
+
 /// Reads a QR code from the clipboard (screenshot or copied image file).
 /// Errors: "no-image", "no-qr", "not-otp".
 pub async fn vault_scan(ctx: Arc<AppContext>) -> Result<Scan, String> {

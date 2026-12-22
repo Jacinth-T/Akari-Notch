@@ -121,6 +121,13 @@ impl SpringVal {
 
     /// Advances simulation by `dt` seconds. Returns `true` if still animating.
     pub fn step(&mut self, dt: f32) -> bool {
+        if !dt.is_finite() || !self.value.is_finite() || !self.target.is_finite() || !self.velocity.is_finite() {
+            let t = if self.target.is_finite() { self.target } else { 0.0 };
+            self.value = t;
+            self.target = t;
+            self.velocity = 0.0;
+            return false;
+        }
         if self.is_settled() {
             self.value = self.target;
             self.velocity = 0.0;
@@ -304,5 +311,18 @@ impl ColorTween {
             self.from[2] + (self.to[2] - self.from[2]) * t,
         ];
         self.elapsed < self.duration
+    }
+}
+
+#[cfg(test)]
+mod batch5_motion_tests {
+    use super::{SpringSpec, SpringVal};
+
+    #[test]
+    fn spring_step_recovers_from_nan_dt_or_value() {
+        let mut s = SpringVal::new(0.0);
+        s.set_target(100.0, SpringSpec { visual_duration: 0.3, bounce: 0.0 });
+        let moving = s.step(f32::NAN);
+        assert!(!moving && s.value == 100.0 && s.velocity == 0.0);
     }
 }

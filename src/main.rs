@@ -32,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetCursor, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MSG,
     SWP_NOACTIVATE, SWP_NOMOVE, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN,
     WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -297,7 +297,7 @@ fn main() {
     // Win32 message loop
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -308,7 +308,6 @@ fn main() {
             st.app.flush_pending_saves();
         }
     });
-    drop_target::unregister(hwnd);
     unsafe {
         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
         OleUninitialize();
@@ -755,7 +754,20 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.app.flush_pending_saves();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_DESTROY => {
+            drop_target::unregister(hwnd);
             let _ = KillTimer(Some(hwnd), TIMER_ANIM);
             let _ = KillTimer(Some(hwnd), TIMER_PERIODIC);
             PostQuitMessage(0);

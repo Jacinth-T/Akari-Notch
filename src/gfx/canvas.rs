@@ -176,7 +176,8 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn push_opacity(&mut self, op: f32) {
-        self.opacity_stack.push((self.current_opacity() * op).clamp(0.0, 1.0));
+        let p = self.current_opacity() * op;
+        self.opacity_stack.push(if p.is_finite() { p.clamp(0.0, 1.0) } else { 1.0 });
     }
 
     pub fn pop_opacity(&mut self) {

@@ -17,6 +17,7 @@ use crate::app_ctx::{AppContext, AppEvent};
 #[implement(IDropTarget)]
 struct NotchDropTarget {
     ctx: Arc<AppContext>,
+    drag_has_files: std::sync::atomic::AtomicBool,
 }
 
 impl NotchDropTarget {
@@ -41,6 +42,10 @@ impl NotchDropTarget {
         };
         unsafe {
             let Ok(medium) = data.GetData(&fmt) else { return Vec::new() };
+            if medium.tymed != TYMED_HGLOBAL.0 as u32 || medium.u.hGlobal.0.is_null() {
+                windows::Win32::System::Ole::ReleaseStgMedium(&medium as *const _ as *mut _);
+                return Vec::new();
+            }
             let hdrop = HDROP(medium.u.hGlobal.0);
             let count = DragQueryFileW(hdrop, u32::MAX, None);
             let mut out = Vec::with_capacity(count as usize);
@@ -68,6 +73,7 @@ impl IDropTarget_Impl for NotchDropTarget_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
         let ok = pdataobj.as_ref().is_some_and(NotchDropTarget::has_files);
+        self.drag_has_files.store(ok, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             *pdweffect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
@@ -83,13 +89,15 @@ impl IDropTarget_Impl for NotchDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
+        let ok = self.drag_has_files.load(std::sync::atomic::Ordering::Relaxed);
         unsafe {
-            *pdweffect = DROPEFFECT_COPY;
+            *pdweffect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
         }
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
+        self.drag_has_files.store(false, std::sync::atomic::Ordering::Relaxed);
         self.ctx.emit(AppEvent::DragHover(false));
         Ok(())
     }
@@ -101,6 +109,7 @@ impl IDropTarget_Impl for NotchDropTarget_Impl {
         _pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
+        self.drag_has_files.store(false, std::sync::atomic::Ordering::Relaxed);
         let paths = pdataobj
             .as_ref()
             .map(NotchDropTarget::read_files)
@@ -117,7 +126,7 @@ impl IDropTarget_Impl for NotchDropTarget_Impl {
 }
 
 pub fn register(hwnd: windows::Win32::Foundation::HWND, ctx: Arc<AppContext>) {
-    let target: IDropTarget = NotchDropTarget { ctx }.into();
+    let target: IDropTarget = NotchDropTarget { ctx, drag_has_files: std::sync::atomic::AtomicBool::new(false) }.into();
     unsafe {
         let _ = RegisterDragDrop(hwnd, &target);
     }

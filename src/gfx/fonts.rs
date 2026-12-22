@@ -85,15 +85,29 @@ struct FormatKey {
     ellipsis: bool,
 }
 
+struct LoaderGuard {
+    factory: IDWriteFactory,
+    loader: IDWriteInMemoryFontFileLoader,
+}
+
+impl Drop for LoaderGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.factory.UnregisterFontFileLoader(&self.loader);
+        }
+    }
+}
+
 pub struct FontManager {
     pub factory: IDWriteFactory,
     factory6: Option<IDWriteFactory6>,
-    loader: Option<IDWriteInMemoryFontFileLoader>,
     collection: Option<IDWriteFontCollection>,
     fallback: Option<IDWriteFontFallback>,
     typo_default: IDWriteTypography,
     typo_tabular: IDWriteTypography,
     formats: HashMap<FormatKey, IDWriteTextFormat>,
+    // Declared last so formats/collection drop before unregistering the in-memory font loader.
+    _loader_guard: Option<LoaderGuard>,
 }
 
 impl FontManager {
@@ -104,12 +118,13 @@ impl FontManager {
             let factory6: Option<IDWriteFactory6> = factory.cast().ok();
             let factory2: Option<IDWriteFactory2> = factory.cast().ok();
 
-            let mut loader: Option<IDWriteInMemoryFontFileLoader> = None;
+            let mut _loader_guard: Option<LoaderGuard> = None;
             let mut collection: Option<IDWriteFontCollection> = None;
 
             if let Some(ref f5) = factory5 {
                 if let Ok(l) = f5.CreateInMemoryFontFileLoader() {
                     if f5.RegisterFontFileLoader(&l).is_ok() {
+                        let guard = LoaderGuard { factory: factory.clone(), loader: l.clone() };
                         if let Ok(builder) = f5.CreateFontSetBuilder() {
                             let base_f: IDWriteFactory = f5.cast()?;
                             for bytes in [INTER_TTF, OXANIUM_TTF, AUDIOWIDE_TTF] {
@@ -128,7 +143,7 @@ impl FontManager {
                                 }
                             }
                         }
-                        loader = Some(l);
+                        _loader_guard = Some(guard);
                     }
                 }
             }
@@ -165,12 +180,12 @@ impl FontManager {
             Ok(Self {
                 factory,
                 factory6,
-                loader,
                 collection,
                 fallback,
                 typo_default,
                 typo_tabular,
                 formats: HashMap::new(),
+                _loader_guard,
             })
         }
     }
@@ -374,15 +389,5 @@ impl FontManager {
             let _ = layout.GetMetrics(&mut m);
         }
         (m.widthIncludingTrailingWhitespace, m.height)
-    }
-}
-
-impl Drop for FontManager {
-    fn drop(&mut self) {
-        if let Some(loader) = self.loader.take() {
-            unsafe {
-                let _ = self.factory.UnregisterFontFileLoader(&loader);
-            }
-        }
     }
 }

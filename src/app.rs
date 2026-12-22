@@ -721,14 +721,17 @@ impl App {
                     self.saved_foreground = Some(prev);
                 }
                 Self::set_noactivate_style(hwnd, false);
-                let _ = SetForegroundWindow(hwnd);
+                let fg_ok = SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd;
                 let _ = SetFocus(Some(hwnd));
-                self.has_kb_focus = true;
+                self.has_kb_focus = fg_ok;
             } else {
                 self.has_kb_focus = false;
                 Self::set_noactivate_style(hwnd, true);
                 if let Some(prev) = self.saved_foreground.take() {
-                    if !prev.is_invalid() && GetForegroundWindow() == hwnd {
+                    if !prev.is_invalid()
+                        && windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(prev)).as_bool()
+                        && GetForegroundWindow() == hwnd
+                    {
                         let _ = SetForegroundWindow(prev);
                     }
                 }
@@ -890,6 +893,7 @@ impl App {
                 if on {
                     self.close_notch(true);
                 }
+                self.sync_audio_loopback();
                 self.sync_hit_test();
                 self.update_shape_targets(false);
                 self.needs_render = true;
@@ -1028,6 +1032,7 @@ impl App {
                 self.persisted.focus_mode = true;
                 self.save_persisted();
                 self.close_notch(true);
+                self.sync_audio_loopback();
             }
             Action::NavigateTab(id) => {
                 self.set_tab(&id);
@@ -1531,6 +1536,9 @@ impl App {
                 });
             }
             Action::ConvertClear => {
+                if self.convert.busy {
+                    return;
+                }
                 self.convert.files.clear();
                 self.convert.results = None;
                 self.convert.target = None;
@@ -1539,6 +1547,9 @@ impl App {
                 let _ = convert::reveal_file(p);
             }
             Action::ConvertReset => {
+                if self.convert.busy {
+                    return;
+                }
                 self.convert.results = None;
                 self.convert.files.clear();
                 self.convert.target = None;
@@ -1741,6 +1752,7 @@ impl App {
                 });
             }
             Action::VaultDiscardScan => {
+                vault::vault_discard_scan(&self.ctx);
                 self.vault.totp_scan = None;
                 self.vault.totp_scan_err = None;
             }
@@ -2120,6 +2132,7 @@ impl App {
                 if next {
                     self.close_notch(true);
                 }
+                self.sync_audio_loopback();
                 self.sync_hit_test();
                 self.update_shape_targets(false);
             }
@@ -2380,13 +2393,18 @@ impl App {
                             .insert(name.clone(), Instant::now() + Duration::from_millis(1600));
                         if name == "discord.secret" {
                             self.sync_settings_side_effects();
+                        } else if name.starts_with("t212.") {
+                            self.fetch_trading(true);
                         }
                     }
                 } else {
-                    let _ = secrets::secret_delete(name.clone());
-                    self.settings_ui.secret_has.insert(name.clone(), false);
-                    if name == "discord.secret" {
-                        self.sync_settings_side_effects();
+                    if secrets::secret_delete(name.clone()).is_ok() {
+                        self.settings_ui.secret_has.insert(name.clone(), false);
+                        if name == "discord.secret" {
+                            self.sync_settings_side_effects();
+                        } else if name.starts_with("t212.") {
+                            self.fetch_trading(true);
+                        }
                     }
                 }
             }
@@ -3006,6 +3024,9 @@ impl App {
             if pure_ctrl && vk == VK_V {
                 clip_paste = arboard::Clipboard::new().and_then(|mut c| c.get_text()).ok();
             }
+            let is_masked = (fid == "vp:pass" && !(self.vault.pw_generated || self.vault.pw_show_secret))
+                || (fid == "vt:sec" && !self.vault.totp_show_secret)
+                || fid.strip_prefix("sec:").is_some_and(|s| !self.settings_ui.secret_reveal.contains(s));
             if let Some(buf) = self.active_buffer_mut(&fid) {
                 match vk {
                     VK_BACK => changed = buf.backspace(),
@@ -3015,8 +3036,8 @@ impl App {
                     VK_HOME => buf.move_home(shift),
                     VK_END => buf.move_end(shift),
                     VK_A if pure_ctrl => buf.select_all(),
-                    VK_C if pure_ctrl && buf.has_selection() => clip_copy = Some(buf.selected_text().to_string()),
-                    VK_X if pure_ctrl && buf.has_selection() => {
+                    VK_C if pure_ctrl && !is_masked && buf.has_selection() => clip_copy = Some(buf.selected_text().to_string()),
+                    VK_X if pure_ctrl && !is_masked && buf.has_selection() => {
                         clip_copy = Some(buf.selected_text().to_string());
                         changed = buf.delete_selection();
                     }
@@ -3048,7 +3069,7 @@ impl App {
         }
 
         // Number keys 1..9 jump to enabled tools
-        if !ctrl && !alt && (b'1' as u32..=b'9' as u32).contains(&vk) {
+        if !ctrl && !alt && !shift && (b'1' as u32..=b'9' as u32).contains(&vk) {
             let idx = (vk - b'1' as u32) as usize;
             let tabs = self.visible_tabs();
             if let Some(t) = tabs.get(idx) {
