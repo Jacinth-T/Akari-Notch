@@ -3463,7 +3463,7 @@ impl App {
             });
         }
 
-        // Live system volume poll (every 2s while Overview or Media mixer is visible)
+        // Live system volume poll (every 200ms while Overview or Media mixer is visible)
         if should_poll_volume(
             self.status == NotchStatus::Open,
             &self.active_tab,
@@ -4982,7 +4982,7 @@ fn seek_seconds_from_slider(ratio: f32, duration: f64) -> f64 {
     }
 }
 
-const VOLUME_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const VOLUME_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const MIXER_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const MIXER_TIMEOUT: Duration = Duration::from_millis(2500);
 
@@ -5083,14 +5083,14 @@ mod batch2_app_tests {
     }
 
     #[test]
-    fn volume_poll_uses_two_second_interval_and_visibility_guards() {
+    fn volume_poll_uses_200ms_interval_and_visibility_guards() {
         use std::time::{Duration, Instant};
         let t0 = Instant::now();
         assert!(!super::should_poll_volume(false, "overview", false, false, false, t0 + Duration::from_secs(5), t0, false));
         assert!(!super::should_poll_volume(true, "media", false, false, false, t0 + Duration::from_secs(5), t0, false));
-        assert!(!super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_millis(1999), t0, false));
-        assert!(super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_secs(2), t0, false));
-        assert!(super::should_poll_volume(true, "media", true, false, false, t0 + Duration::from_secs(2), t0, false));
+        assert!(!super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_millis(199), t0, false));
+        assert!(super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_millis(200), t0, false));
+        assert!(super::should_poll_volume(true, "media", true, false, false, t0 + Duration::from_millis(200), t0, false));
         assert!(!super::should_poll_volume(true, "overview", false, true, false, t0 + Duration::from_secs(5), t0, false));
         assert!(!super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_secs(5), t0, true));
     }
