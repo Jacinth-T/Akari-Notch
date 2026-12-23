@@ -198,7 +198,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     if !f_active {
         canvas.pop_transform();
     }
-    let f_title = if focus.is_some_and(|f| f.kind == "dnd") { "Do not disturb" } else { "Focus" };
+    let f_title = "Do not disturb";
     let f_sub = if f_active { "On" } else { "Off" };
     let f_sub_c = if f_active { Color::rgba(0, 0, 0, 0.55) } else { theme::LABEL_3 };
     canvas.draw_text(f_title, Rect::new(f_rect.x + 44.0, f_rect.y + 8.0, f_rect.w - 52.0, 16.0), theme::footnote(design).weight(600), ic_fg, Align::Left, VAlign::Middle);
@@ -208,7 +208,7 @@ pub fn draw(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, rect: Rect
     }
     canvas.pop_opacity();
     if f_enabled {
-        ui.click("ov:focus", f_rect, Action::ToggleFocusDnd);
+        ui.click_tip("ov:focus", f_rect, Action::ToggleFocusDnd, "Do not disturb");
     }
 
     // Volume tile

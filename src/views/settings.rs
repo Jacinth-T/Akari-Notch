@@ -275,7 +275,7 @@ fn draw_display(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App, x: f32
     *y = card.bottom() + 16.0;
 
     // Focus
-    widgets::draw_group_title(canvas, x, *y, w, "Focus", design);
+    widgets::draw_group_title(canvas, x, *y, w, "Focus mode", design);
     *y += 18.0;
     let card2 = Rect::new(x, *y, w, 96.0);
     widgets::draw_group_card(canvas, card2);
