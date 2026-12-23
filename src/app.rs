@@ -55,6 +55,36 @@ const KNOWN_SECRETS: &[&str] = &[
     "discord.token",
 ];
 
+#[derive(Clone, Debug)]
+pub struct TooltipState {
+    pub id: String,
+    pub text: String,
+    pub rect: Rect,
+    pub since: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooltipDecision {
+    HideAndClear,
+    Wait,
+    Show,
+}
+
+pub fn tooltip_decision(
+    status_open: bool,
+    focus_mode: bool,
+    anchor_present: bool,
+    elapsed_ms: u128,
+) -> TooltipDecision {
+    if !status_open || focus_mode || !anchor_present {
+        TooltipDecision::HideAndClear
+    } else if elapsed_ms >= 520 {
+        TooltipDecision::Show
+    } else {
+        TooltipDecision::Wait
+    }
+}
+
 pub struct App {
     pub ctx: Arc<AppContext>,
     pub persisted: PersistedState,
@@ -79,7 +109,7 @@ pub struct App {
     pub hover_open_due: Option<Instant>,
     pub leave_close_due: Option<Instant>,
     pub closed_at: Option<Instant>,
-    pub tooltip_state: Option<(String, Instant)>,
+    pub tooltip_state: Option<TooltipState>,
     pub last_hovered_id: Option<String>,
     pub note_save_due: Option<Instant>,
     pub caret_blink_at: Instant,
@@ -595,6 +625,9 @@ impl App {
             }
             self.status = NotchStatus::Closed;
             self.sticky_min_h = None;
+            self.tooltip_state = None;
+            self.last_hovered_id = None;
+            self.ui.hovered_id = None;
             self.opened_by_drag = false;
             self.hover_open_due = None;
             self.leave_close_due = None;
@@ -615,6 +648,9 @@ impl App {
         let (_, new_h) = self.active_tab_size();
         self.select_popup = None;
         self.context_menu = None;
+        self.tooltip_state = None;
+        self.last_hovered_id = None;
+        self.ui.hovered_id = None;
         if self.status == NotchStatus::Open && new_h < old_h {
             // Keep the bottom hit edge sticky when shrinking tabs (matching main useStickyHeight).
             let floor_h = old_h + hit_test::HIT_PAD_BOTTOM;
@@ -939,6 +975,11 @@ impl App {
                 self.needs_render = true;
             }
             AppEvent::Hover(inside) => {
+                if !inside {
+                    self.tooltip_state = None;
+                    self.last_hovered_id = None;
+                    self.ui.hovered_id = None;
+                }
                 if self.persisted.focus_mode {
                     return;
                 }
@@ -1076,6 +1117,9 @@ impl App {
                 }
             }
             Action::EnterFocusMode => {
+                self.tooltip_state = None;
+                self.last_hovered_id = None;
+                self.ui.hovered_id = None;
                 self.persisted.focus_mode = true;
                 self.save_persisted();
                 self.close_notch(true);
@@ -2592,7 +2636,14 @@ impl App {
             self.last_hovered_id = next_hover.clone();
             self.ui.hovered_id = next_hover;
             if let Some(tip) = top.as_ref().and_then(|z| z.tooltip.clone()) {
-                self.tooltip_state = Some((tip, Instant::now()));
+                if let Some(ref z) = top {
+                    self.tooltip_state = Some(TooltipState {
+                        id: z.id.clone(),
+                        text: tip,
+                        rect: z.rect,
+                        since: Instant::now(),
+                    });
+                }
             } else {
                 self.tooltip_state = None;
             }
@@ -3325,7 +3376,7 @@ impl App {
         if self
             .tooltip_state
             .as_ref()
-            .is_some_and(|(_, s)| s.elapsed() < Duration::from_millis(560))
+            .is_some_and(|t| t.since.elapsed() < Duration::from_millis(560))
         {
             anim = true;
         }
@@ -3550,7 +3601,18 @@ impl App {
         }
 
         // Clear short flashes
-        if self.tooltip_state.as_ref().is_some_and(|(_, s)| now.duration_since(*s).as_millis() >= 520) {
+        if self.tooltip_state.as_ref().is_some_and(|t| {
+            self.status == NotchStatus::Open
+                && !self.persisted.focus_mode
+                && now.duration_since(t.since).as_millis() >= 520
+        }) {
+            self.needs_render = true;
+        } else if self.tooltip_state.is_some()
+            && (self.status != NotchStatus::Open || self.persisted.focus_mode)
+        {
+            self.tooltip_state = None;
+            self.last_hovered_id = None;
+            self.ui.hovered_id = None;
             self.needs_render = true;
         }
         if self.settings_ui.alarm_preview_until.is_some_and(|u| now >= u && !audio_alarm::alarm_ringing()) {
@@ -5093,6 +5155,16 @@ mod batch2_app_tests {
         assert!(super::should_poll_volume(true, "media", true, false, false, t0 + Duration::from_millis(200), t0, false));
         assert!(!super::should_poll_volume(true, "overview", false, true, false, t0 + Duration::from_secs(5), t0, false));
         assert!(!super::should_poll_volume(true, "overview", false, false, false, t0 + Duration::from_secs(5), t0, true));
+    }
+
+    #[test]
+    fn tooltip_clears_on_collapse_focus_or_missing_anchor() {
+        use super::{tooltip_decision, TooltipDecision};
+        assert_eq!(tooltip_decision(false, false, true, 900), TooltipDecision::HideAndClear);
+        assert_eq!(tooltip_decision(true, true, true, 900), TooltipDecision::HideAndClear);
+        assert_eq!(tooltip_decision(true, false, false, 900), TooltipDecision::HideAndClear);
+        assert_eq!(tooltip_decision(true, false, true, 300), TooltipDecision::Wait);
+        assert_eq!(tooltip_decision(true, false, true, 520), TooltipDecision::Show);
     }
 }
 

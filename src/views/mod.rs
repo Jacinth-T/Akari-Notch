@@ -191,10 +191,29 @@ pub fn draw_notch(canvas: &mut Canvas<'_>, ui: &mut UiFrame, app: &mut App) {
         launchpad::draw_suggestions_portal(canvas, ui, app, body);
     }
 
-    // Subtle hover tooltip after delay
-    if let Some((tip, since)) = &app.tooltip_state {
-        if since.elapsed().as_millis() >= 520 {
-            crate::ui::draw_tooltip(canvas, tip, ui.mx, ui.my, design);
+    // Subtle hover tooltip after delay, anchored to its hit zone and cleared if state/anchor changed
+    if let Some(tip) = app.tooltip_state.clone() {
+        let live_anchor = ui
+            .hits
+            .iter()
+            .find(|z| z.id == tip.id && z.tooltip.as_deref() == Some(tip.text.as_str()))
+            .map(|z| z.rect);
+        match crate::app::tooltip_decision(
+            app.status == NotchStatus::Open,
+            app.persisted.focus_mode,
+            live_anchor.is_some(),
+            tip.since.elapsed().as_millis(),
+        ) {
+            crate::app::TooltipDecision::HideAndClear => {
+                app.tooltip_state = None;
+                app.last_hovered_id = None;
+                ui.hovered_id = None;
+            }
+            crate::app::TooltipDecision::Wait => {}
+            crate::app::TooltipDecision::Show => {
+                let anchor = live_anchor.unwrap_or(tip.rect);
+                crate::ui::draw_tooltip(canvas, &tip.text, anchor, design);
+            }
         }
     }
 

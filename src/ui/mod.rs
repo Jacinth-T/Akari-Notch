@@ -474,16 +474,29 @@ pub struct ContextMenuPopup {
     pub items: Vec<ContextMenuItem>,
 }
 
-/// Draws subtle hover tooltip near cursor.
-pub fn draw_tooltip(canvas: &mut Canvas<'_>, text: &str, mx: f32, my: f32, design: crate::state::DesignMode) {
+/// Computes a tooltip rect positioned next to `anchor` and clamped inside `(canvas_w, canvas_h)`.
+pub fn clamp_tooltip_rect(anchor: Rect, w: f32, h: f32, canvas_w: f32, canvas_h: f32) -> Rect {
+    let margin = 8.0;
+    let max_x = (canvas_w - w - margin).max(margin);
+    let max_y = (canvas_h - h - margin).max(margin);
+    let x = (anchor.cx() - w * 0.5).clamp(margin, max_x);
+    let below = anchor.bottom() + 6.0;
+    let y = if below + h + margin <= canvas_h {
+        below
+    } else {
+        (anchor.y - h - 6.0).clamp(margin, max_y)
+    };
+    Rect::new(x, y.clamp(margin, max_y), w, h)
+}
+
+/// Draws subtle hover tooltip anchored next to its hit zone and clamped inside the window.
+pub fn draw_tooltip(canvas: &mut Canvas<'_>, text: &str, anchor: Rect, design: crate::state::DesignMode) {
     if text.is_empty() { return; }
     let st = theme::caption(design).weight(500);
     let (tw, _) = canvas.measure_text(text, st, 280.0);
     let w = (tw + 14.0).min(294.0);
     let h = 22.0;
-    let x = (mx - w * 0.5).clamp(8.0, canvas.w - w - 8.0);
-    let y = (my + 18.0).min(canvas.h - h - 8.0);
-    let r = Rect::new(x, y, w, h);
+    let r = clamp_tooltip_rect(anchor, w, h, canvas.w, canvas.h);
     canvas.draw_rrect_shadow(r, 6.0, 4.0, 8.0, Color::rgba(0, 0, 0, 0.55));
     canvas.fill_rrect(r, 6.0, theme::ELEVATED);
     canvas.stroke_rrect(r, 6.0, 1.0, theme::SEPARATOR);
@@ -512,5 +525,16 @@ mod batch2_tests {
         assert!(ui.hit_test_top(20.0, 20.0).is_none());
         assert!(ui.hit_test_top(20.0, 95.0).is_none());
         assert_eq!(ui.hit_test_top(20.0, 105.0).map(|z| z.id.as_str()), Some("partial"));
+    }
+
+    #[test]
+    fn tooltip_rect_stays_clamped_inside_window() {
+        use super::clamp_tooltip_rect;
+        let near_right = clamp_tooltip_rect(Rect::new(720.0, 10.0, 28.0, 28.0), 160.0, 22.0, 760.0, 560.0);
+        assert!(near_right.right() <= 752.0);
+        assert!(near_right.y >= 44.0);
+        let near_bottom = clamp_tooltip_rect(Rect::new(200.0, 530.0, 28.0, 28.0), 120.0, 22.0, 760.0, 560.0);
+        assert!(near_bottom.bottom() <= 552.0);
+        assert!(near_bottom.y < 530.0);
     }
 }
