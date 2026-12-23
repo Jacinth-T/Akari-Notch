@@ -42,7 +42,7 @@ use crate::app::App;
 use crate::app_ctx::{AppContext, AppEvent, WM_APP_EVENT, WM_APP_OPEN, WM_APP_TRAY};
 use crate::app_types::NotchStatus;
 use crate::backend::{apps, audio, clipboard, display, hit_test, media};
-use crate::gfx::device::{GfxDevice, LOGICAL_H, LOGICAL_W, MAX_FPS};
+use crate::gfx::device::{GfxDevice, LOGICAL_H, LOGICAL_W};
 use crate::platform::{autostart, drop_target, single_instance, tray};
 use crate::state::DesignMode;
 use crate::ui::CursorKind;
@@ -50,84 +50,160 @@ use crate::ui::CursorKind;
 const HOTKEY_ID: i32 = 1;
 const TIMER_PERIODIC: usize = 2;
 const WM_APP_VSYNC: u32 = 0x8000 + 104;
+const POWER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+const REFRESH_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Tracks a vsync-aligned frame deadline so high-refresh displays (e.g. 144 Hz)
-/// stay locked to `MAX_FPS` without tearing or skipping down to 48 fps.
-struct FrameRateCap {
-    period_s: f64,
-    next_deadline_s: Option<f64>,
-    last_vsync_s: Option<f64>,
-    est_vsync_s: f64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerMode {
+    Ac,
+    Battery,
 }
 
-impl FrameRateCap {
-    fn new(max_fps: u32) -> Self {
-        let fps = max_fps.max(1) as f64;
+impl PowerMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            PowerMode::Ac => "ac",
+            PowerMode::Battery => "battery",
+        }
+    }
+}
+
+/// Maps `SYSTEM_POWER_STATUS` fields to steady pacing mode:
+/// AC (`1`), no system battery (`128`), or unknown (`255`) all render at native refresh.
+fn power_mode_from_status(ac_line: u8, battery_flag: u8) -> PowerMode {
+    if ac_line == 1
+        || ac_line == 255
+        || battery_flag == 128
+        || (battery_flag != 255 && (battery_flag & 128) != 0)
+    {
+        PowerMode::Ac
+    } else {
+        PowerMode::Battery
+    }
+}
+
+/// Even-cadence vsync divisor: always 1 on AC; `max(1, floor(refresh_hz / 60))` on battery.
+fn frame_divisor(mode: PowerMode, refresh_hz: f64) -> u32 {
+    match mode {
+        PowerMode::Ac => 1,
+        PowerMode::Battery => {
+            if !refresh_hz.is_finite() || refresh_hz <= 0.0 {
+                1
+            } else {
+                (refresh_hz / 60.0).floor().max(1.0) as u32
+            }
+        }
+    }
+}
+
+fn query_power_mode() -> PowerMode {
+    let mut status = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    let ok = unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut status).is_ok() };
+    if ok {
+        power_mode_from_status(status.ACLineStatus, status.BatteryFlag)
+    } else {
+        PowerMode::Ac
+    }
+}
+
+fn query_dwm_refresh_hz() -> f64 {
+    let mut info = windows::Win32::Graphics::Dwm::DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<windows::Win32::Graphics::Dwm::DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe {
+        windows::Win32::Graphics::Dwm::DwmGetCompositionTimingInfo(HWND::default(), &mut info).is_ok()
+    };
+    if ok && info.qpcRefreshPeriod > 0 {
+        let hz = qpc_freq() / info.qpcRefreshPeriod as f64;
+        if hz.is_finite() && hz > 1.0 && hz <= 1000.0 {
+            return hz;
+        }
+    }
+    0.0
+}
+
+fn format_pacing_label(mode: PowerMode, refresh_hz: f64, divisor: u32) -> String {
+    let eff_fps = if refresh_hz.is_finite() && refresh_hz > 0.0 {
+        refresh_hz / divisor.max(1) as f64
+    } else {
+        0.0
+    };
+    format!(
+        "mode={} divisor={divisor} refresh_hz={refresh_hz:.2} eff_fps={eff_fps:.2}",
+        mode.as_str()
+    )
+}
+
+fn current_monitor_id(hwnd: HWND) -> isize {
+    unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromWindow(
+            hwnd,
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+        )
+        .0 as isize
+    }
+}
+
+/// Presents strictly every `divisor`-th vsync with no alternating cadence.
+struct DivisorPacer {
+    divisor: u32,
+    count: u32,
+}
+
+impl DivisorPacer {
+    fn new(divisor: u32) -> Self {
         Self {
-            period_s: 1.0 / fps,
-            next_deadline_s: None,
-            last_vsync_s: None,
-            est_vsync_s: 1.0 / 60.0,
+            divisor: divisor.max(1),
+            count: 0,
+        }
+    }
+
+    fn set_divisor(&mut self, divisor: u32) {
+        let d = divisor.max(1);
+        if self.divisor != d {
+            self.divisor = d;
+            self.count = 0;
         }
     }
 
     fn reset(&mut self) {
-        self.next_deadline_s = None;
-        self.last_vsync_s = None;
+        self.count = 0;
     }
 
-    fn on_vsync(&mut self, now_s: f64) -> bool {
-        if let Some(prev) = self.last_vsync_s {
-            let gap = now_s - prev;
-            if gap > 0.002 && gap < 0.05 {
-                self.est_vsync_s = self.est_vsync_s * 0.75 + gap * 0.25;
-            }
-        }
-        self.last_vsync_s = Some(now_s);
-
-        let Some(deadline) = self.next_deadline_s else {
-            self.next_deadline_s = Some(now_s + self.period_s);
-            return true;
-        };
-        let slack = (self.est_vsync_s * 0.5).clamp(0.001, self.period_s * 0.45);
-        if now_s + slack < deadline {
-            return false;
-        }
-        let next = deadline + self.period_s;
-        self.next_deadline_s = Some(if now_s - deadline > self.period_s {
-            now_s + self.period_s
+    fn on_vsync(&mut self) -> bool {
+        if self.count == 0 {
+            self.count = if self.divisor == 1 { 0 } else { 1 };
+            true
         } else {
-            next
-        });
-        true
-    }
-
-    fn note_external_render(&mut self, rendered_at_s: f64) {
-        self.next_deadline_s = Some(rendered_at_s + self.period_s);
+            self.count = self.count.saturating_add(1);
+            if self.count >= self.divisor {
+                self.count = 0;
+            }
+            false
+        }
     }
 }
 
 struct VsyncPacer {
     state: std::sync::Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
     pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    last_render_qpc: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    divisor: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl VsyncPacer {
-    fn spawn(hwnd: HWND) -> Self {
+    fn spawn(hwnd: HWND, initial_divisor: u32) -> Self {
         let state = std::sync::Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
         let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let last_render_qpc = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let divisor = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(initial_divisor.max(1)));
         let st2 = std::sync::Arc::clone(&state);
         let p2 = std::sync::Arc::clone(&pending);
-        let lr2 = std::sync::Arc::clone(&last_render_qpc);
+        let d2 = std::sync::Arc::clone(&divisor);
         let hwnd_raw = hwnd.0 as isize;
         let _ = std::thread::Builder::new()
             .name("notch-vsync".into())
             .spawn(move || {
-                let mut cap = FrameRateCap::new(MAX_FPS);
-                let mut seen_render_qpc = 0i64;
-                let freq = qpc_freq();
+                let mut pacer = DivisorPacer::new(initial_divisor);
                 loop {
                     let woke_from_idle = {
                         let (lock, cvar) = &*st2;
@@ -146,7 +222,7 @@ impl VsyncPacer {
                         slept
                     };
                     if woke_from_idle {
-                        cap.reset();
+                        pacer.reset();
                     }
                     let ok = unsafe { windows::Win32::Graphics::Dwm::DwmFlush().is_ok() };
                     if !ok {
@@ -154,16 +230,11 @@ impl VsyncPacer {
                     }
                     let active = st2.0.lock().map(|g| g.0 && !g.1).unwrap_or(false);
                     if !active {
-                        cap.reset();
+                        pacer.reset();
                         continue;
                     }
-                    let ext_qpc = lr2.load(std::sync::atomic::Ordering::Acquire);
-                    if ext_qpc != 0 && ext_qpc != seen_render_qpc {
-                        seen_render_qpc = ext_qpc;
-                        cap.note_external_render(ext_qpc as f64 / freq);
-                    }
-                    let now_s = qpc_now() as f64 / freq;
-                    if !cap.on_vsync(now_s) {
+                    pacer.set_divisor(d2.load(std::sync::atomic::Ordering::Acquire));
+                    if !pacer.on_vsync() {
                         continue;
                     }
                     if !p2.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -178,11 +249,11 @@ impl VsyncPacer {
                     }
                 }
             });
-        Self { state, pending, last_render_qpc }
+        Self { state, pending, divisor }
     }
 
-    fn note_render(&self, qpc: i64) {
-        self.last_render_qpc.store(qpc, std::sync::atomic::Ordering::Release);
+    fn set_divisor(&self, divisor: u32) {
+        self.divisor.store(divisor.max(1), std::sync::atomic::Ordering::Release);
     }
 
     fn set_active(&self, active: bool) {
@@ -234,6 +305,45 @@ struct WindowState {
     vsync: VsyncPacer,
     anim_running: bool,
     last_frame_qpc: i64,
+    power_mode: PowerMode,
+    refresh_hz: f64,
+    divisor: u32,
+    last_monitor: isize,
+    last_power_check: std::time::Instant,
+    last_refresh_check: std::time::Instant,
+}
+
+impl WindowState {
+    fn sync_pacing(&mut self, hwnd: HWND, force_power: bool, force_refresh: bool) {
+        let now = std::time::Instant::now();
+        let next_mode = if force_power {
+            self.last_power_check = now;
+            query_power_mode()
+        } else {
+            self.power_mode
+        };
+        let next_hz = if force_refresh {
+            self.last_refresh_check = now;
+            self.last_monitor = current_monitor_id(hwnd);
+            query_dwm_refresh_hz()
+        } else {
+            self.refresh_hz
+        };
+        let next_div = frame_divisor(next_mode, next_hz);
+        let changed = next_mode != self.power_mode
+            || next_div != self.divisor
+            || (next_hz - self.refresh_hz).abs() >= 0.5;
+        self.power_mode = next_mode;
+        self.refresh_hz = next_hz;
+        self.divisor = next_div;
+        self.vsync.set_divisor(next_div);
+        if changed && perf::enabled() {
+            perf::log(&format!(
+                "PACING {}",
+                format_pacing_label(next_mode, next_hz, next_div)
+            ));
+        }
+    }
 }
 
 thread_local! {
@@ -425,7 +535,12 @@ fn main() {
     ctx.set_hwnd(hwnd);
     display::place_hwnd(hwnd, &ctx.display);
     let scale = display::monitor_scale_for_hwnd(hwnd);
-    let mut gfx = GfxDevice::new_for_window(hwnd, scale).expect("init Direct2D/DirectComposition");
+    let init_power = query_power_mode();
+    let init_hz = query_dwm_refresh_hz();
+    let init_divisor = frame_divisor(init_power, init_hz);
+    let init_pacing_label = format_pacing_label(init_power, init_hz, init_divisor);
+    let mut gfx =
+        GfxDevice::new_for_window(hwnd, scale, &init_pacing_label).expect("init Direct2D/DirectComposition");
     let tray = tray::Tray::install(hwnd);
     drop_target::register(hwnd, ctx.clone());
 
@@ -449,14 +564,21 @@ fn main() {
     tray_mut.set_focus_checked(app.persisted.focus_mode);
 
     WIN_STATE.with(|cell| {
+        let now = std::time::Instant::now();
         *cell.borrow_mut() = Some(WindowState {
             app,
             gfx,
             tray: tray_mut,
             rx,
-            vsync: VsyncPacer::spawn(hwnd),
+            vsync: VsyncPacer::spawn(hwnd, init_divisor),
             anim_running: false,
             last_frame_qpc: qpc_now(),
+            power_mode: init_power,
+            refresh_hz: init_hz,
+            divisor: init_divisor,
+            last_monitor: current_monitor_id(hwnd),
+            last_power_check: now,
+            last_refresh_check: now,
         });
     });
 
@@ -505,6 +627,10 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
         let Ok(mut borrow) = cell.try_borrow_mut() else { return };
         let Some(st) = borrow.as_mut() else { return };
 
+        let cur_mon = current_monitor_id(hwnd);
+        if cur_mon != st.last_monitor {
+            st.sync_pacing(hwnd, false, true);
+        }
         let dpi_dirty = PENDING_DPI_SCALE.with(|p| p.take()).is_some();
         let target_scale = display::monitor_scale_for_hwnd(hwnd);
         if dpi_dirty || (st.gfx.scale - target_scale).abs() >= 0.001 {
@@ -550,9 +676,13 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
             return;
         }
         let should_draw_now = if st.anim_running && dt <= 0.0 {
-            let now_qpc = qpc_now();
-            let since_last = now_qpc.saturating_sub(st.last_frame_qpc) as f64 / qpc_freq();
-            since_last >= (1.0 / MAX_FPS as f64) * 0.85
+            if st.refresh_hz.is_finite() && st.refresh_hz > 0.0 {
+                let now_qpc = qpc_now();
+                let since_last = now_qpc.saturating_sub(st.last_frame_qpc) as f64 / qpc_freq();
+                since_last >= (st.divisor.max(1) as f64 / st.refresh_hz) * 0.85
+            } else {
+                st.app.needs_render || anim
+            }
         } else {
             st.app.needs_render || anim
         };
@@ -565,9 +695,7 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
             });
             st.app.ui = ui;
             if dt <= 0.0 && anim {
-                let now_qpc = qpc_now();
-                st.last_frame_qpc = now_qpc;
-                st.vsync.note_render(now_qpc);
+                st.last_frame_qpc = qpc_now();
             }
             if let Err(err) = render_res {
                 if GfxDevice::is_device_lost_error(&err) {
@@ -595,7 +723,13 @@ fn render_and_schedule(hwnd: HWND, dt: f32) {
         return;
     }
     if let Some(scale) = recreate_scale {
-        if let Ok(new_gfx) = GfxDevice::new_for_window(hwnd, scale) {
+        let pacing_label = WIN_STATE.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|st| format_pacing_label(st.power_mode, st.refresh_hz, st.divisor)))
+                .unwrap_or_default()
+        });
+        if let Ok(new_gfx) = GfxDevice::new_for_window(hwnd, scale, &pacing_label) {
             WIN_STATE.with(|cell| {
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(st) = b.as_mut() {
@@ -935,6 +1069,7 @@ unsafe extern "system" fn wnd_proc(
                                 &st.app.ctx.display,
                             );
                         }
+                        st.sync_pacing(hwnd, false, true);
                         st.app.ctx.hit_test.refresh();
                         st.app.needs_render = true;
                     } else {
@@ -958,6 +1093,7 @@ unsafe extern "system" fn wnd_proc(
                         display::place_hwnd(hwnd, &st.app.ctx.display);
                         let scale = display::monitor_scale_for_hwnd(hwnd);
                         let _ = st.gfx.set_scale(scale);
+                        st.sync_pacing(hwnd, false, true);
                         st.app.ctx.hit_test.refresh();
                         st.app.needs_render = true;
                     }
@@ -967,6 +1103,18 @@ unsafe extern "system" fn wnd_proc(
                 render_and_schedule(hwnd, 0.0);
             }
             LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST => {
+            if wparam.0 as u32 == windows::Win32::UI::WindowsAndMessaging::PBT_APMPOWERSTATUSCHANGE {
+                WIN_STATE.with(|cell| {
+                    if let Ok(mut b) = cell.try_borrow_mut() {
+                        if let Some(st) = b.as_mut() {
+                            st.sync_pacing(hwnd, true, false);
+                        }
+                    }
+                });
+            }
+            LRESULT(1)
         }
         WM_SETCURSOR => {
             let kind = WIN_STATE.with(|cell| {
@@ -1012,6 +1160,12 @@ unsafe extern "system" fn wnd_proc(
                 WIN_STATE.with(|cell| {
                     if let Ok(mut b) = cell.try_borrow_mut() {
                         if let Some(st) = b.as_mut() {
+                            let check_power = st.last_power_check.elapsed() >= POWER_POLL_INTERVAL;
+                            let check_refresh = st.anim_running
+                                && st.last_refresh_check.elapsed() >= REFRESH_POLL_INTERVAL;
+                            if check_power || check_refresh {
+                                st.sync_pacing(hwnd, check_power, check_refresh);
+                            }
                             let _sec_p = perf::enter_section(perf::SEC_PERIODIC_TICK);
                             st.app.periodic_tick();
                         }
@@ -1115,26 +1269,44 @@ mod batch1_input_tests {
     }
 
     #[test]
-    fn frame_pacer_targets_60fps_on_60_120_144hz() {
-        for hz in [60.0f64, 120.0, 144.0] {
-            let mut cap = super::FrameRateCap::new(super::MAX_FPS);
-            let step = 1.0 / hz;
-            let mut emitted = Vec::new();
-            let mut t = 0.0;
-            while t <= 2.0 {
-                if cap.on_vsync(t) {
-                    emitted.push(t);
-                }
-                t += step;
-            }
-            let span = emitted.last().copied().unwrap_or(1.0) - emitted.first().copied().unwrap_or(0.0);
-            let fps = (emitted.len().saturating_sub(1)) as f64 / span;
-            assert!((fps - 60.0).abs() <= 2.0, "hz={hz} fps={fps}");
-            let max_gap_ms = emitted
-                .windows(2)
-                .filter_map(|w| if let [a, b] = w { Some((b - a) * 1000.0) } else { None })
-                .fold(0.0f64, f64::max);
-            assert!(max_gap_ms <= 22.0, "hz={hz} max_gap_ms={max_gap_ms}");
+    fn power_status_maps_to_expected_pacing_mode() {
+        use super::{power_mode_from_status, PowerMode};
+        assert_eq!(power_mode_from_status(1, 1), PowerMode::Ac); // AC + charging/high
+        assert_eq!(power_mode_from_status(1, 128), PowerMode::Ac); // AC + no battery
+        assert_eq!(power_mode_from_status(0, 128), PowerMode::Ac); // desktop with no battery
+        assert_eq!(power_mode_from_status(255, 255), PowerMode::Ac); // unknown
+        assert_eq!(power_mode_from_status(255, 2), PowerMode::Ac); // unknown AC line
+        assert_eq!(power_mode_from_status(0, 1), PowerMode::Battery); // battery high
+        assert_eq!(power_mode_from_status(0, 2), PowerMode::Battery); // battery low
+        assert_eq!(power_mode_from_status(0, 255), PowerMode::Battery); // offline, unknown flag
+    }
+
+    #[test]
+    fn frame_divisor_is_even_on_battery_and_one_on_ac() {
+        use super::{frame_divisor, DivisorPacer, PowerMode};
+        for hz in [0.0, f64::NAN, 59.0, 60.0, 75.0, 90.0, 120.0, 144.0, 165.0, 240.0] {
+            assert_eq!(frame_divisor(PowerMode::Ac, hz), 1, "ac hz={hz}");
         }
+        let expected = [
+            (0.0, 1),
+            (f64::NAN, 1),
+            (59.0, 1),
+            (60.0, 1),
+            (75.0, 1),
+            (90.0, 1),
+            (120.0, 2),
+            (144.0, 2),
+            (165.0, 2),
+            (240.0, 4),
+        ];
+        for (hz, want) in expected {
+            assert_eq!(frame_divisor(PowerMode::Battery, hz), want, "battery hz={hz}");
+        }
+        let mut p = DivisorPacer::new(2);
+        let seq: Vec<bool> = (0..6).map(|_| p.on_vsync()).collect();
+        assert_eq!(seq, vec![true, false, true, false, true, false]);
+        let mut p4 = DivisorPacer::new(4);
+        let seq4: Vec<bool> = (0..8).map(|_| p4.on_vsync()).collect();
+        assert_eq!(seq4, vec![true, false, false, false, true, false, false, false]);
     }
 }

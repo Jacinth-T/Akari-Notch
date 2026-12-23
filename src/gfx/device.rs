@@ -35,7 +35,6 @@ use crate::gfx::images::ImageCache;
 
 pub const LOGICAL_W: f32 = 760.0;
 pub const LOGICAL_H: f32 = 560.0;
-pub const MAX_FPS: u32 = 60;
 
 pub struct GfxDevice {
     pub d3d: ID3D11Device,
@@ -58,7 +57,7 @@ pub struct GfxDevice {
 }
 
 impl GfxDevice {
-    pub fn new_for_window(hwnd: HWND, scale: f32) -> windows::core::Result<Self> {
+    pub fn new_for_window(hwnd: HWND, scale: f32, pacing_label: &str) -> windows::core::Result<Self> {
         let mut dev = Self::create_core(scale)?;
         unsafe {
             let dxgi_device: IDXGIDevice = dev.d3d.cast()?;
@@ -93,7 +92,7 @@ impl GfxDevice {
                         let end = ad.Description.iter().position(|&c| c == 0).unwrap_or(ad.Description.len());
                         let name = String::from_utf16_lossy(&ad.Description[..end]);
                         crate::perf::log(&format!(
-                            "INIT adapter={name:?} vendor=0x{:04x} device=0x{:04x} software={} buffers={} swap_effect={:?} present_interval=1 max_fps={MAX_FPS} scale={scale:.2} px={pixel_w}x{pixel_h}",
+                            "INIT adapter={name:?} vendor=0x{:04x} device=0x{:04x} software={} buffers={} swap_effect={:?} present_interval=1 {pacing_label} scale={scale:.2} px={pixel_w}x{pixel_h}",
                             ad.VendorId,
                             ad.DeviceId,
                             (ad.Flags & 2) != 0,
