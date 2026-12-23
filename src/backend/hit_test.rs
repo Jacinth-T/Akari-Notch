@@ -1,15 +1,17 @@
 //! Click-through for the transparent notch window via Win32 WS_EX_TRANSPARENT.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, GetDoubleClickTime, VK_LBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, GWL_EXSTYLE,
-    WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW,
+    GWL_EXSTYLE, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 use crate::app_ctx::{AppContext, AppEvent};
@@ -68,9 +70,71 @@ impl HitRect {
 const DROP_MARGIN: f64 = 48.0;
 const DRAG_START: f64 = 6.0;
 
+pub const FOCUS_CLICKS: u32 = 3;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ClickState {
+    pub count: u32,
+    pub last_ms: Option<u64>,
+    pub last_x: f64,
+    pub last_y: f64,
+}
+
+/// Pure triple-click detector.
+/// Counts consecutive clicks within `max_gap_ms` and `(max_dx, max_dy)` per axis;
+/// resets after firing on `FOCUS_CLICKS` (3).
+pub fn step_triple_click(
+    state: ClickState,
+    now_ms: u64,
+    x: f64,
+    y: f64,
+    max_gap_ms: u32,
+    max_dx: f64,
+    max_dy: f64,
+) -> (ClickState, bool) {
+    let within_time = state
+        .last_ms
+        .is_some_and(|prev| now_ms.saturating_sub(prev) <= max_gap_ms as u64);
+    let tol_x = if max_dx.is_finite() && max_dx >= 0.0 { max_dx } else { 0.0 };
+    let tol_y = if max_dy.is_finite() && max_dy >= 0.0 { max_dy } else { 0.0 };
+    let within_dist = (x - state.last_x).abs() <= tol_x && (y - state.last_y).abs() <= tol_y;
+    let next_count = if within_time && within_dist {
+        state.count.saturating_add(1)
+    } else {
+        1
+    };
+    if next_count >= FOCUS_CLICKS {
+        (ClickState::default(), true)
+    } else {
+        (
+            ClickState {
+                count: next_count,
+                last_ms: Some(now_ms),
+                last_x: x,
+                last_y: y,
+            },
+            false,
+        )
+    }
+}
+
+pub fn monotonic_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Returns `(double_click_time_ms, max_dx_px, max_dy_px)` from Windows metrics.
+pub fn system_click_params() -> (u32, f64, f64) {
+    let time_ms = unsafe { GetDoubleClickTime() }.max(100);
+    let dx = unsafe { GetSystemMetrics(SM_CXDOUBLECLK) }.max(4) as f64;
+    let dy = unsafe { GetSystemMetrics(SM_CYDOUBLECLK) }.max(4) as f64;
+    (time_ms, dx, dy)
+}
+
 #[derive(Default)]
 pub struct HitState {
     rect: Mutex<HitRect>,
+    focus_rect: Mutex<HitRect>,
     pinned: Mutex<bool>,
     refresh: AtomicBool,
     passthrough: AtomicBool,
@@ -82,7 +146,11 @@ impl HitState {
     }
 
     pub fn set_hit_rect(&self, rect: HitRect) {
-        *self.rect.lock().unwrap() = rect;
+        *self.rect.lock().unwrap_or_else(|e| e.into_inner()) = rect;
+    }
+
+    pub fn set_focus_rect(&self, rect: HitRect) {
+        *self.focus_rect.lock().unwrap_or_else(|e| e.into_inner()) = rect;
     }
 
     pub fn set_passthrough(&self, on: bool) {
@@ -90,7 +158,7 @@ impl HitState {
     }
 
     pub fn set_pinned(&self, pinned: bool) {
-        *self.pinned.lock().unwrap() = pinned;
+        *self.pinned.lock().unwrap_or_else(|e| e.into_inner()) = pinned;
     }
 }
 
@@ -111,8 +179,6 @@ pub fn set_ignore_cursor_events(hwnd: HWND, ignore: bool) {
 const POLL: Duration = Duration::from_millis(16);
 const POLL_FAR: Duration = Duration::from_millis(50);
 const FAR: f64 = 160.0;
-const EXIT_CLICKS: u32 = 3;
-const CLICK_GAP: Duration = Duration::from_millis(450);
 
 pub fn spawn(ctx: Arc<AppContext>) {
     thread::Builder::new()
@@ -124,7 +190,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
             let mut was_down = false;
             let mut drag_from: Option<(f64, f64)> = None;
             let mut drag_active = false;
-            let (mut clicks, mut last_click) = (0u32, Instant::now());
+            let mut click_state = ClickState::default();
             let mut far = false;
 
             loop {
@@ -159,17 +225,29 @@ pub fn spawn(ctx: Arc<AppContext>) {
                 far = !dragging && !was_down && dx.hypot(dy) > FAR;
 
                 if passthrough {
-                    if dragging && !was_down && rect.contains(x, y) {
-                        clicks = if last_click.elapsed() <= CLICK_GAP {
-                            clicks + 1
-                        } else {
-                            1
-                        };
-                        last_click = Instant::now();
-                        if clicks >= EXIT_CLICKS {
-                            clicks = 0;
+                    let focus_rect = *state.focus_rect.lock().unwrap_or_else(|e| e.into_inner());
+                    let exit_hit = if focus_rect.w > 0.0 && focus_rect.h > 0.0 {
+                        focus_rect
+                    } else {
+                        rect
+                    };
+                    if dragging && !was_down && exit_hit.contains(x, y) {
+                        let (gap_ms, max_dx, max_dy) = system_click_params();
+                        let (next, fired) = step_triple_click(
+                            click_state,
+                            monotonic_ms(),
+                            pt.x as f64,
+                            pt.y as f64,
+                            gap_ms,
+                            max_dx,
+                            max_dy,
+                        );
+                        click_state = next;
+                        if fired {
                             ctx.emit(AppEvent::FocusExit);
                         }
+                    } else if dragging && !was_down {
+                        click_state = ClickState::default();
                     }
                     was_down = dragging;
                     if last_ignore != Some(true) {
@@ -182,6 +260,7 @@ pub fn spawn(ctx: Arc<AppContext>) {
                     }
                     continue;
                 }
+                click_state = ClickState::default();
 
                 if dragging && !was_down {
                     drag_from = (!rect.grown().contains(x, y)).then_some((x, y));
@@ -257,5 +336,41 @@ mod fix_d_hit_rect_tests {
             assert!(!r.contains(rx_out, ly), "scale={scale} right outside");
             assert!(!r.contains(lx_in, by_out), "scale={scale} bottom outside");
         }
+    }
+
+    #[test]
+    fn triple_click_tracks_time_distance_and_resets() {
+        use super::{step_triple_click, ClickState};
+
+        // Three clicks within time and distance fire.
+        let (s, fired) = step_triple_click(ClickState::default(), 1000, 100.0, 20.0, 500, 4.0, 4.0);
+        assert!(!fired);
+        assert_eq!(s.count, 1);
+        let (s, fired) = step_triple_click(s, 1180, 102.0, 21.0, 500, 4.0, 4.0);
+        assert!(!fired);
+        assert_eq!(s.count, 2);
+        let (s, fired) = step_triple_click(s, 1360, 101.0, 20.0, 500, 4.0, 4.0);
+        assert!(fired);
+        assert_eq!(s, ClickState::default());
+
+        // Counter resets after firing: a quick 4th click starts a new sequence at count 1.
+        let (s, fired) = step_triple_click(s, 1450, 101.0, 20.0, 500, 4.0, 4.0);
+        assert!(!fired);
+        assert_eq!(s.count, 1);
+
+        // Slow 3rd click does not fire and restarts at 1.
+        let (s, fired) = step_triple_click(ClickState::default(), 2000, 50.0, 10.0, 400, 4.0, 4.0);
+        let (s, fired2) = step_triple_click(s, 2200, 50.0, 10.0, 400, 4.0, 4.0);
+        assert!(!fired && !fired2);
+        let (s, fired) = step_triple_click(s, 2700, 50.0, 10.0, 400, 4.0, 4.0);
+        assert!(!fired);
+        assert_eq!(s.count, 1);
+
+        // Moved click does not fire and restarts at 1.
+        let (s, _) = step_triple_click(ClickState::default(), 3000, 50.0, 10.0, 500, 4.0, 4.0);
+        let (s, _) = step_triple_click(s, 3150, 51.0, 11.0, 500, 4.0, 4.0);
+        let (s, fired) = step_triple_click(s, 3300, 70.0, 11.0, 500, 4.0, 4.0);
+        assert!(!fired);
+        assert_eq!(s.count, 1);
     }
 }

@@ -118,6 +118,8 @@ pub struct App {
     pub win_drag_start_cursor: Option<(i32, i32)>,
     pub win_drag_start_offset: f64,
     pub win_drag_last_offset: f64,
+    pub win_drag_moved: bool,
+    pub triple_click: hit_test::ClickState,
     pub tool_drag_orig: Vec<crate::state::ToolPref>,
     pub tool_drag_row_h: f32,
     pub tool_drag_origin_y: f32,
@@ -244,6 +246,8 @@ impl App {
             win_drag_start_cursor: None,
             win_drag_start_offset: 0.0,
             win_drag_last_offset: 0.0,
+            win_drag_moved: false,
+            triple_click: hit_test::ClickState::default(),
             tool_drag_orig: Vec::new(),
             tool_drag_row_h: 36.0,
             tool_drag_origin_y: 0.0,
@@ -869,6 +873,26 @@ impl App {
                 w: r.w as f64,
                 h: r.h as f64,
             });
+            let focus = self.persisted.focus_mode;
+            let line = focus && self.persisted.settings.display.focus_style == FocusStyle::Line;
+            let focus_rect = if line {
+                hit_test::HitRect {
+                    x: r.x as f64,
+                    y: r.y as f64,
+                    w: r.w as f64,
+                    h: r.h as f64,
+                }
+            } else {
+                let bw = self.shape_w.value.max(0.0) as f64;
+                let bh = self.shape_h.value.max(0.0) as f64;
+                hit_test::HitRect {
+                    x: (crate::gfx::device::LOGICAL_W as f64 - bw) * 0.5,
+                    y: 0.0,
+                    w: bw,
+                    h: bh,
+                }
+            };
+            self.ctx.hit_test.set_focus_rect(focus_rect);
         }
         let pin_hold = self.pinned || self.dragging_window || self.active_slider.is_some();
         if self.last_pinned_sent != Some(pin_hold) {
@@ -955,6 +979,7 @@ impl App {
                 self.needs_render = true;
             }
             AppEvent::FocusExit => {
+                self.triple_click = hit_test::ClickState::default();
                 if self.persisted.focus_mode {
                     self.persisted.focus_mode = false;
                     self.save_persisted();
@@ -964,6 +989,7 @@ impl App {
                 }
             }
             AppEvent::FocusSet(on) => {
+                self.triple_click = hit_test::ClickState::default();
                 self.persisted.focus_mode = on;
                 self.save_persisted();
                 if on {
@@ -1117,6 +1143,7 @@ impl App {
                 }
             }
             Action::EnterFocusMode => {
+                self.triple_click = hit_test::ClickState::default();
                 self.tooltip_state = None;
                 self.last_hovered_id = None;
                 self.ui.hovered_id = None;
@@ -2534,7 +2561,11 @@ impl App {
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
             }
-            if let Some((sx, _)) = self.win_drag_start_cursor {
+            if let Some((sx, sy)) = self.win_drag_start_cursor {
+                if ((pt.x - sx) as f64).hypot((pt.y - sy) as f64) > 4.0 {
+                    self.win_drag_moved = true;
+                    self.triple_click = hit_test::ClickState::default();
+                }
                 let scale = self
                     .ctx
                     .hwnd()
@@ -2667,6 +2698,7 @@ impl App {
         if (self.select_popup.is_some() || self.context_menu.is_some())
             && top.as_ref().is_none_or(|z| z.layer < 3)
         {
+            self.triple_click = hit_test::ClickState::default();
             self.select_popup = None;
             self.context_menu = None;
             self.needs_render = true;
@@ -2681,10 +2713,14 @@ impl App {
         }
 
         let Some(zone) = top else {
+            self.triple_click = hit_test::ClickState::default();
             self.focus_input(None);
             return;
         };
 
+        if zone.interactive {
+            self.triple_click = hit_test::ClickState::default();
+        }
         self.ui.pressed_id = Some(zone.id.clone());
         self.needs_render = true;
 
@@ -2698,6 +2734,7 @@ impl App {
                 self.win_drag_start_cursor = Some((pt.x, pt.y));
                 self.win_drag_start_offset = self.persisted.settings.display.offset;
                 self.win_drag_last_offset = self.win_drag_start_offset;
+                self.win_drag_moved = false;
                 self.sync_hit_test();
             }
             HitKind::Slider { id, rect, min, max, step, on_change } => {
@@ -2741,6 +2778,34 @@ impl App {
         }
     }
 
+    fn click_screen_px(&self, x: f32, y: f32) -> (f64, f64) {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok() } {
+            return (pt.x as f64, pt.y as f64);
+        }
+        let scale = self
+            .ctx
+            .hwnd()
+            .map(display::monitor_scale_for_hwnd)
+            .unwrap_or(1.0) as f64;
+        (x as f64 * scale, y as f64 * scale)
+    }
+
+    fn register_non_interactive_click(&mut self, px: f64, py: f64) -> bool {
+        let (gap_ms, max_dx, max_dy) = hit_test::system_click_params();
+        let (next, fired) = hit_test::step_triple_click(
+            self.triple_click,
+            hit_test::monotonic_ms(),
+            px,
+            py,
+            gap_ms,
+            max_dx,
+            max_dy,
+        );
+        self.triple_click = next;
+        fired
+    }
+
     pub fn handle_pointer_up(&mut self, x: f32, y: f32) {
         self.ui.mx = x;
         self.ui.my = y;
@@ -2748,9 +2813,25 @@ impl App {
         self.needs_render = true;
 
         if self.dragging_window {
+            let mut moved = self.win_drag_moved;
+            let (px, py) = self.click_screen_px(x, y);
+            if !moved {
+                if let Some((sx, sy)) = self.win_drag_start_cursor {
+                    moved = (px - sx as f64).hypot(py - sy as f64) > 4.0;
+                }
+            }
+            let offset_changed = (self.win_drag_last_offset - self.win_drag_start_offset).abs() >= 1.0;
             self.dragging_window = false;
             self.win_drag_start_cursor = None;
-            self.save_persisted();
+            self.win_drag_moved = false;
+            if moved || offset_changed {
+                self.triple_click = hit_test::ClickState::default();
+                self.save_persisted();
+            } else if self.status == NotchStatus::Open && self.register_non_interactive_click(px, py) {
+                self.handle_action(Action::EnterFocusMode);
+                self.sync_hit_test();
+                return;
+            }
             self.sync_hit_test();
             self.schedule_leave_if_needed();
             return;
@@ -2803,7 +2884,17 @@ impl App {
 
         if let Some(pid) = pressed {
             if let Some(zone) = self.ui.hit_test_top(x, y).cloned() {
-                if zone.id == pid {
+                let same_zone = zone.id == pid || (pid == "notch-bg" && zone.id == "hdr-drag");
+                if same_zone {
+                    if !zone.interactive {
+                        let (px, py) = self.click_screen_px(x, y);
+                        if self.register_non_interactive_click(px, py) {
+                            self.handle_action(Action::EnterFocusMode);
+                            return;
+                        }
+                    } else {
+                        self.triple_click = hit_test::ClickState::default();
+                    }
                     if let HitKind::Click(act) = zone.kind {
                         if !matches!(act, Action::FocusInput(_)) {
                             if !matches!(act, Action::NotchClick | Action::TogglePin | Action::SettingsSecretSaveOrDelete(_)) {
