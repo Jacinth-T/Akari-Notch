@@ -428,11 +428,21 @@ impl Session {
     }
 }
 
+const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
+
+fn parse_frame_header(head: [u8; 8]) -> Res<(u32, usize)> {
+    let op = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+    let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err("Frame too large".into());
+    }
+    Ok((op, len))
+}
+
 async fn read_frame(reader: &mut ReadHalf<NamedPipeClient>) -> Res<(u32, Value)> {
     let mut head = [0u8; 8];
     reader.read_exact(&mut head).await.map_err(|_| "closed".to_string())?;
-    let op = u32::from_le_bytes(head[..4].try_into().unwrap());
-    let len = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
+    let (op, len) = parse_frame_header(head)?;
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body).await.map_err(|_| "closed".to_string())?;
     Ok((op, serde_json::from_slice(&body).unwrap_or_default()))
@@ -480,7 +490,7 @@ fn encode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_authorize_error, is_declined_error};
+    use super::{classify_authorize_error, is_declined_error, parse_frame_header, MAX_FRAME_LEN};
 
     #[test]
     fn authorize_declined_stops_retrying() {
@@ -494,5 +504,15 @@ mod tests {
         let other = classify_authorize_error("Internal error");
         assert!(!is_declined_error(&other));
         assert_eq!(other, "Internal error");
+    }
+
+    #[test]
+    fn frame_header_rejects_oversized_len() {
+        let mut head = [0u8; 8];
+        head[..4].copy_from_slice(&1u32.to_le_bytes());
+        head[4..].copy_from_slice(&((MAX_FRAME_LEN as u32) + 1).to_le_bytes());
+        assert!(parse_frame_header(head).is_err());
+        head[4..].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(parse_frame_header(head), Ok((1, 64)));
     }
 }

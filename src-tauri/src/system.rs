@@ -305,8 +305,7 @@ fn spawn_ping(ping: Arc<Ping>) {
                 IcmpSendEcho(handle, PING_TARGET, payload.as_ptr().cast(), payload.len() as u16, None, reply.as_mut_ptr().cast(), reply.len() as u32, 1000)
             };
             let ms = if n > 0 {
-                let r = unsafe { &*(reply.as_ptr() as *const ICMP_ECHO_REPLY) };
-                if r.Status == 0 { r.RoundTripTime as u64 } else { NO_PING }
+                read_icmp_reply(&reply).map_or(NO_PING, |r| if r.Status == 0 { r.RoundTripTime as u64 } else { NO_PING })
             } else {
                 NO_PING
             };
@@ -318,6 +317,11 @@ fn spawn_ping(ping: Arc<Ping>) {
             let _ = IcmpCloseHandle(handle);
         }
     });
+}
+
+fn read_icmp_reply(reply: &[u8]) -> Option<ICMP_ECHO_REPLY> {
+    (reply.len() >= std::mem::size_of::<ICMP_ECHO_REPLY>())
+        .then(|| unsafe { std::ptr::read_unaligned(reply.as_ptr() as *const ICMP_ECHO_REPLY) })
 }
 
 #[cfg(test)]
@@ -385,5 +389,20 @@ mod tests {
         assert_eq!(aggregate_mem(&items, Some(nvidia)), 800_000_000);
         assert_eq!(aggregate_mem(&items, Some((0, 0x9999))), 1_100_000_000);
         assert_eq!(aggregate_mem(&items, None), 1_100_000_000);
+    }
+
+    #[test]
+    fn read_icmp_reply_works_at_unaligned_offset() {
+        let mut backing = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + 1];
+        let mut sample = ICMP_ECHO_REPLY::default();
+        sample.Status = 0;
+        sample.RoundTripTime = 42;
+        unsafe {
+            std::ptr::write_unaligned(backing.as_mut_ptr().add(1) as *mut ICMP_ECHO_REPLY, sample);
+        }
+        let parsed = read_icmp_reply(&backing[1..]).unwrap();
+        assert_eq!(parsed.Status, 0);
+        assert_eq!(parsed.RoundTripTime, 42);
+        assert!(read_icmp_reply(&backing[..4]).is_none());
     }
 }

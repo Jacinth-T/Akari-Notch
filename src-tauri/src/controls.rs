@@ -12,7 +12,7 @@ use serde::Serialize;
 use windows::UI::Shell::FocusSessionManager;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
 
 #[derive(Serialize)]
 pub struct Volume {
@@ -28,10 +28,30 @@ pub struct Focus {
     kind: &'static str,
 }
 
+/// Runs MTA COM/WinRT work on a dedicated OS thread instead of Tokio's shared blocking pool,
+/// avoiding apartment mismatches (`RPC_E_CHANGED_MODE`) and balancing `CoUninitialize`.
+async fn run_mta<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("notch-mta".into())
+        .spawn(move || {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+            let out = f();
+            if com_ok {
+                unsafe { CoUninitialize(); }
+            }
+            let _ = tx.send(out);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
 fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
     unsafe {
-        // Own thread per call (spawn_blocking) → MTA; "already initialized" is fine.
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)
     }
@@ -44,15 +64,13 @@ fn read_volume() -> windows::core::Result<Volume> {
 
 #[tauri::command]
 pub async fn volume_get() -> Result<Volume, String> {
-    tauri::async_runtime::spawn_blocking(|| read_volume().map_err(|e| e.message()))
-        .await
-        .map_err(|e| e.to_string())?
+    run_mta(|| read_volume().map_err(|e| e.message())).await?
 }
 
 /// Sets `level` 0..1 and/or `muted`. Raising the volume unmutes, like Windows does.
 #[tauri::command]
 pub async fn volume_set(level: Option<f32>, muted: Option<bool>) -> Result<Volume, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_mta(move || {
         let ep = endpoint().map_err(|e| e.message())?;
         unsafe {
             if let Some(l) = level {
@@ -67,8 +85,7 @@ pub async fn volume_set(level: Option<f32>, muted: Option<bool>) -> Result<Volum
         }
         read_volume().map_err(|e| e.message())
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }
 
 // ── Focus / Do Not Disturb ────────────────────────────────────────────────────
@@ -108,12 +125,12 @@ fn read_focus() -> Focus {
 
 #[tauri::command]
 pub async fn focus_get() -> Focus {
-    tauri::async_runtime::spawn_blocking(read_focus).await.unwrap_or(Focus { active: false, kind: "dnd" })
+    run_mta(read_focus).await.unwrap_or(Focus { active: false, kind: "dnd" })
 }
 
 #[tauri::command]
 pub async fn focus_set(active: bool) -> Result<Focus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_mta(move || {
         let manager = sessions();
         if active {
             // Prefer a focus session; if that fails, at least Do Not Disturb.
@@ -130,6 +147,5 @@ pub async fn focus_set(active: bool) -> Result<Focus, String> {
         }
         Ok(read_focus())
     })
-    .await
-    .map_err(|e| e.to_string())?
+    .await?
 }

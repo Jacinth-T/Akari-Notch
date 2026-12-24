@@ -31,7 +31,7 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use windows::core::w;
-use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Foundation::{GlobalFree, LocalFree, HANDLE, HLOCAL};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
@@ -535,7 +535,7 @@ pub fn vault_reset(app: AppHandle, state: State<'_, VaultState>) -> Result<(), S
     *state.unlocked_until.lock().unwrap() = None;
     *state.pending.lock().unwrap() = None;
     *state.hello_key.lock().unwrap() = None;
-    thread::spawn(hello::delete);
+    let _ = thread::spawn(hello::delete).join();
     let path = path(&app)?;
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
@@ -608,6 +608,13 @@ pub async fn vault_hello_enable(app: AppHandle, state: State<'_, VaultState>) ->
         .map_err(|e| e.to_string())??;
     let _guard = state.lock.lock().unwrap();
     let mut data = load(&app)?;
+    if data.hello.is_some() {
+        return Ok(());
+    }
+    if data.pin.is_none() {
+        return Err("no-pin".into());
+    }
+    require(&state, true)?;
     data.hello = Some(Hello { challenge: base64::engine::general_purpose::STANDARD.encode(&challenge), sealed: String::new() });
     data.key = Some(key);
     save(&app, &data)?;
@@ -838,22 +845,42 @@ fn percent_decode(s: &str) -> String {
 
 // ---------- QR from the clipboard ----------
 
+const MAX_QR_FILE_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_QR_DIM: usize = 8192;
+
+fn validate_qr_image(w: usize, h: usize, bytes_len: usize) -> Option<usize> {
+    if w == 0 || h == 0 || w > MAX_QR_DIM || h > MAX_QR_DIM {
+        return None;
+    }
+    let need = w.checked_mul(h)?.checked_mul(4)?;
+    (bytes_len >= need).then_some(need)
+}
+
 fn scan_clipboard() -> Result<String, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|_| "no-image")?;
     let (w, h, luma) = if let Ok(img) = clipboard.get_image() {
-        let luma: Vec<u8> = img
-            .bytes
+        let need = validate_qr_image(img.width, img.height, img.bytes.len()).ok_or("no-image")?;
+        let luma: Vec<u8> = img.bytes[..need]
             .chunks_exact(4)
             .map(|p| ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8)
             .collect();
         (img.width, img.height, luma)
     } else if let Some(file) = clipboard.get().file_list().ok().and_then(|f| f.into_iter().next()) {
+        if std::fs::metadata(&file).ok().is_none_or(|m| m.len() > MAX_QR_FILE_BYTES) {
+            return Err("no-image".into());
+        }
         let img = image::open(file).map_err(|_| "no-image")?.to_luma8();
-        (img.width() as usize, img.height() as usize, img.into_raw())
+        let (iw, ih) = (img.width() as usize, img.height() as usize);
+        if iw == 0 || ih == 0 || iw > MAX_QR_DIM || ih > MAX_QR_DIM {
+            return Err("no-image".into());
+        }
+        (iw, ih, img.into_raw())
     } else {
         return Err("no-image".into());
     };
-    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| luma[y * w + x]);
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| {
+        y.checked_mul(w).and_then(|r| r.checked_add(x)).and_then(|i| luma.get(i).copied()).unwrap_or(255)
+    });
     prepared
         .detect_grids()
         .into_iter()
@@ -878,13 +905,19 @@ fn copy_private(text: &str, clear: bool) -> Result<(), String> {
             return Err("clipboard".into());
         }
         let result = (|| -> windows::core::Result<()> {
+            let f_exclude = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+            let f_history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+            let f_cloud = RegisterClipboardFormatW(w!("CanUploadToCloudClipboard"));
+            if f_exclude == 0 || f_history == 0 || f_cloud == 0 {
+                return Err(windows::core::Error::from_thread());
+            }
             EmptyClipboard()?;
+            let zero = 0u32.to_ne_bytes();
+            set_data(f_exclude, &zero)?;
+            set_data(f_history, &zero)?;
+            set_data(f_cloud, &zero)?;
             let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
             set_data(13 /* CF_UNICODETEXT */, bytes_of(&wide))?;
-            let zero = 0u32.to_ne_bytes();
-            set_data(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero)?;
-            set_data(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero)?;
-            set_data(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero)?;
             Ok(())
         })();
         let _ = CloseClipboard();
@@ -913,12 +946,17 @@ fn bytes_of(wide: &[u16]) -> &[u8] {
 unsafe fn set_data(format: u32, data: &[u8]) -> windows::core::Result<()> {
     let global = GlobalAlloc(GMEM_MOVEABLE, data.len().max(1))?;
     let ptr = GlobalLock(global) as *mut u8;
-    if !ptr.is_null() {
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
-        let _ = GlobalUnlock(global);
+    if ptr.is_null() {
+        let _ = GlobalFree(Some(global));
+        return Err(windows::core::Error::from_thread());
     }
-    // On success the clipboard owns the memory.
-    SetClipboardData(format, Some(HANDLE(global.0)))?;
+    std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
+    let _ = GlobalUnlock(global);
+    // On success the clipboard owns the memory; on failure we must free it.
+    if let Err(e) = SetClipboardData(format, Some(HANDLE(global.0))) {
+        let _ = GlobalFree(Some(global));
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -971,5 +1009,15 @@ mod tests {
         assert!(parse_otpauth("otpauth://hotp/x?secret=HXDMVJECJJWSRB3H").is_none());
         assert!(parse_input("jbsw y3dp ehpk 3pxp").is_ok());
         assert!(parse_input("not a key!").is_err());
+    }
+
+    #[test]
+    fn qr_image_validation_rejects_oversized_and_overflow() {
+        assert_eq!(validate_qr_image(0, 10, 100), None);
+        assert_eq!(validate_qr_image(10, 0, 100), None);
+        assert_eq!(validate_qr_image(MAX_QR_DIM + 1, 10, usize::MAX), None);
+        assert_eq!(validate_qr_image(usize::MAX, 4, usize::MAX), None);
+        assert_eq!(validate_qr_image(4, 4, 63), None);
+        assert_eq!(validate_qr_image(4, 4, 64), Some(64));
     }
 }

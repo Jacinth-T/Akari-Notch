@@ -194,6 +194,12 @@ fn display_name(path: &str) -> String {
     })
 }
 
+unsafe fn decode_utf16_unaligned(ptr: *const u8, len: usize) -> String {
+    let bytes = std::slice::from_raw_parts(ptr, len.saturating_mul(2));
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect();
+    String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()
+}
+
 fn description(path: &str) -> Option<String> {
     unsafe {
         let path = HSTRING::from(path);
@@ -206,16 +212,15 @@ fn description(path: &str) -> Option<String> {
         // First language/codepage pair.
         let mut ptr = std::ptr::null_mut();
         let mut len = 0u32;
-        if !VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(r"\VarFileInfo\Translation"), &mut ptr, &mut len).as_bool() || len < 4 {
+        if !VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(r"\VarFileInfo\Translation"), &mut ptr, &mut len).as_bool() || ptr.is_null() || len < 4 {
             return None;
         }
-        let pair = *(ptr as *const [u16; 2]);
+        let pair = std::ptr::read_unaligned(ptr as *const [u16; 2]);
         let key = format!(r"\StringFileInfo\{:04x}{:04x}\FileDescription", pair[0], pair[1]);
-        if !VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(key), &mut ptr, &mut len).as_bool() || len == 0 {
+        if !VerQueryValueW(data.as_ptr().cast(), &HSTRING::from(key), &mut ptr, &mut len).as_bool() || ptr.is_null() || len == 0 {
             return None;
         }
-        let text = std::slice::from_raw_parts(ptr as *const u16, len as usize);
-        Some(String::from_utf16_lossy(text).trim_end_matches('\0').to_string())
+        Some(decode_utf16_unaligned(ptr as *const u8, len as usize))
     }
 }
 
@@ -240,6 +245,17 @@ fn icon_png(path: &str) -> Option<String> {
     }
 }
 
+const MAX_ICON_DIM: i32 = 4096;
+
+fn checked_rgba_len(w: i32, h: i32) -> Option<(i32, i32, usize)> {
+    let h = h.checked_abs()?;
+    if w <= 0 || h <= 0 || w > MAX_ICON_DIM || h > MAX_ICON_DIM {
+        return None;
+    }
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    Some((w, h, len))
+}
+
 unsafe fn icon_to_png(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> Option<Vec<u8>> {
     let mut ii = ICONINFO::default();
     GetIconInfo(icon, &mut ii).ok()?;
@@ -248,7 +264,7 @@ unsafe fn icon_to_png(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> O
         if GetObjectW(ii.hbmColor.into(), std::mem::size_of::<BITMAP>() as i32, Some((&mut bm as *mut BITMAP).cast())) == 0 {
             return None;
         }
-        let (w, h) = (bm.bmWidth, bm.bmHeight);
+        let (w, h, buf_len) = checked_rgba_len(bm.bmWidth, bm.bmHeight)?;
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -259,7 +275,7 @@ unsafe fn icon_to_png(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> O
             biCompression: BI_RGB.0,
             ..Default::default()
         };
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; buf_len];
         let dc = CreateCompatibleDC(None);
         let lines = GetDIBits(dc, ii.hbmColor, 0, h as u32, Some(px.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
         let _ = DeleteDC(dc);
@@ -347,7 +363,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return TRUE;
     }
     let len = GetWindowTextLengthW(hwnd);
-    if len == 0 {
+    if len <= 0 {
         return TRUE;
     }
     let mut pid = 0u32;
@@ -379,5 +395,31 @@ fn bring_to_front(hwnd: HWND) -> bool {
         };
         SendInput(&[alt(Default::default()), alt(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
         SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{checked_rgba_len, decode_utf16_unaligned};
+
+    #[test]
+    fn checked_rgba_len_rejects_negative_zero_and_overflow() {
+        assert_eq!(checked_rgba_len(0, 16), None);
+        assert_eq!(checked_rgba_len(16, 0), None);
+        assert_eq!(checked_rgba_len(-16, 16), None);
+        assert_eq!(checked_rgba_len(16, i32::MIN), None);
+        assert_eq!(checked_rgba_len(65536, 65536), None);
+        assert_eq!(checked_rgba_len(32, -32), Some((32, 32, 4096)));
+    }
+
+    #[test]
+    fn decode_utf16_unaligned_works_at_odd_offset() {
+        let units: Vec<u16> = "App\0".encode_utf16().collect();
+        let mut buf = vec![0u8; 1 + units.len() * 2];
+        for (i, u) in units.iter().enumerate() {
+            buf[1 + i * 2..1 + (i + 1) * 2].copy_from_slice(&u.to_ne_bytes());
+        }
+        let decoded = unsafe { decode_utf16_unaligned(buf.as_ptr().add(1), units.len()) };
+        assert_eq!(decoded, "App");
     }
 }

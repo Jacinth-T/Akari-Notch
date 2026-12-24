@@ -268,13 +268,16 @@ fn refresh_thumbnail(
     }
 }
 
+const MAX_THUMBNAIL_BYTES: u32 = 16 * 1024 * 1024;
+
+fn validate_thumbnail_size(size: u64) -> Option<u32> {
+    let size_u32 = u32::try_from(size).ok()?;
+    (size_u32 > 0 && size_u32 <= MAX_THUMBNAIL_BYTES).then_some(size_u32)
+}
+
 fn read_thumbnail_bytes(reference: &windows::Storage::Streams::IRandomAccessStreamReference) -> windows::core::Result<Vec<u8>> {
     let stream = reference.OpenReadAsync()?.join()?;
-    let size = stream.Size()?;
-    let size_u32 = u32::try_from(size).map_err(|_| windows::core::Error::empty())?;
-    if size_u32 == 0 {
-        return Err(windows::core::Error::empty());
-    }
+    let size_u32 = validate_thumbnail_size(stream.Size()?).ok_or_else(windows::core::Error::empty)?;
     let reader = DataReader::CreateDataReader(&stream)?;
     reader.LoadAsync(size_u32)?.join()?;
     let mut bytes = vec![0u8; size_u32 as usize];
@@ -445,5 +448,13 @@ mod tests {
         assert_eq!(state.data, first);
         assert!(state.update_from_bytes(&small_jpg));
         assert_ne!(state.data, first);
+    }
+
+    #[test]
+    fn thumbnail_size_is_capped() {
+        assert_eq!(validate_thumbnail_size(0), None);
+        assert_eq!(validate_thumbnail_size(MAX_THUMBNAIL_BYTES as u64), Some(MAX_THUMBNAIL_BYTES));
+        assert_eq!(validate_thumbnail_size(MAX_THUMBNAIL_BYTES as u64 + 1), None);
+        assert_eq!(validate_thumbnail_size(u64::MAX), None);
     }
 }
