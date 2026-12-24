@@ -40,7 +40,7 @@ const GEMINI_CLIENT_SECRET: &str = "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";
 pub struct UsageState {
     /// Last result per provider + earliest time (Unix ms) of the next real query.
     cache: Mutex<HashMap<String, (u64, Provider)>>,
-    loaded: Mutex<bool>,
+    loaded: tokio::sync::OnceCell<()>,
     /// Refreshed Gemini token (valid ~1 h).
     gemini_token: Mutex<Option<(String, u64)>>,
 }
@@ -453,25 +453,33 @@ fn cache_path(app: &AppHandle) -> Option<PathBuf> {
 }
 
 async fn load_disk_cache(app: &AppHandle, state: &UsageState) {
-    {
-        let mut loaded = state.loaded.lock().unwrap();
-        if *loaded {
-            return;
-        }
-        *loaded = true;
-    }
     let app = app.clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || {
-        cache_path(&app)
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice::<HashMap<String, (u64, Provider)>>(&b).ok())
+    load_cache_once(state, || async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            cache_path(&app)
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|b| serde_json::from_slice::<HashMap<String, (u64, Provider)>>(&b).ok())
+        })
+        .await
+        .ok()
+        .flatten()
     })
-    .await
-    .ok()
-    .flatten();
-    if let Some(saved) = saved {
-        state.cache.lock().unwrap().extend(saved);
-    }
+    .await;
+}
+
+async fn load_cache_once<F, Fut>(state: &UsageState, loader: F)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Option<HashMap<String, (u64, Provider)>>>,
+{
+    state
+        .loaded
+        .get_or_init(|| async {
+            if let Some(saved) = loader().await {
+                state.cache.lock().unwrap().extend(saved);
+            }
+        })
+        .await;
 }
 
 async fn save_disk_cache(app: &AppHandle, state: &UsageState) {
@@ -613,6 +621,65 @@ mod tests {
     fn iso_compact_offset() {
         assert_eq!(parse_iso_ms("2026-10-04T14:00:00+0200"), Some(1_791_115_200_000));
         assert_eq!(parse_iso_ms("2026-10-04T06:30:00-0530"), Some(1_791_115_200_000));
+    }
+
+    #[test]
+    fn load_disk_cache_waits_for_concurrent_init() {
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use super::{load_cache_once, Provider, UsageState};
+
+        tauri::async_runtime::block_on(async {
+            let state = Arc::new(UsageState::default());
+            let loads = Arc::new(AtomicUsize::new(0));
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let second_done = Arc::new(AtomicBool::new(false));
+
+            let s1 = Arc::clone(&state);
+            let l1 = Arc::clone(&loads);
+            let st1 = Arc::clone(&started);
+            let rel1 = Arc::clone(&release);
+            let t1 = tauri::async_runtime::spawn(async move {
+                load_cache_once(&s1, || async move {
+                    l1.fetch_add(1, Ordering::SeqCst);
+                    st1.notify_one();
+                    rel1.notified().await;
+                    let mut map = HashMap::new();
+                    map.insert(
+                        "claude".to_string(),
+                        (999, Provider { id: "claude".into(), plan: None, windows: vec![], error: None, updated_at: 1 }),
+                    );
+                    Some(map)
+                })
+                .await;
+            });
+
+            started.notified().await;
+
+            let s2 = Arc::clone(&state);
+            let l2 = Arc::clone(&loads);
+            let d2 = Arc::clone(&second_done);
+            let t2 = tauri::async_runtime::spawn(async move {
+                load_cache_once(&s2, || async move {
+                    l2.fetch_add(1, Ordering::SeqCst);
+                    None
+                })
+                .await;
+                let has_entry = s2.cache.lock().unwrap().contains_key("claude");
+                d2.store(true, Ordering::SeqCst);
+                has_entry
+            });
+
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            assert!(!second_done.load(Ordering::SeqCst), "second caller proceeded before cache finished loading");
+
+            release.notify_one();
+            t1.await.unwrap();
+            assert!(t2.await.unwrap(), "second caller did not see loaded cache entry");
+            assert_eq!(loads.load(Ordering::SeqCst), 1);
+        });
     }
 }
 

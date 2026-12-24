@@ -273,6 +273,7 @@ pub fn scan_start_menu() -> Vec<AppEntry> {
         });
     }
 
+    drop(shell_link);
     if com_initialized {
         unsafe {
             CoUninitialize();

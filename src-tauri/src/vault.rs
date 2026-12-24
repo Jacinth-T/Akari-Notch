@@ -535,7 +535,7 @@ pub fn vault_reset(app: AppHandle, state: State<'_, VaultState>) -> Result<(), S
     *state.unlocked_until.lock().unwrap() = None;
     *state.pending.lock().unwrap() = None;
     *state.hello_key.lock().unwrap() = None;
-    let _ = thread::spawn(hello::delete).join();
+    thread::spawn(hello::delete);
     let path = path(&app)?;
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| e.to_string())?;

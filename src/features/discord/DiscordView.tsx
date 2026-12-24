@@ -6,7 +6,7 @@ import { HeaderActions, HeaderButton } from "../../notch/header";
 import { navigate } from "../../notch/nav";
 import { discord, type DiscordCall } from "../../platform/services";
 import { Button, Empty } from "../../ui/controls";
-import { discordState } from "./store";
+import { discordState, reconnectDiscord } from "./store";
 
 const statusText: Record<string, string> = {
   off: "Discord is off",
@@ -54,7 +54,13 @@ export function DiscordView() {
                 ? "Discord asks once whether the notch may see your voice status."
                 : s.error ?? undefined
           }
-          action={s.status === "no-config" ? <Button onClick={() => navigate("settings", "discord")}>Set up</Button> : undefined}
+          action={
+            s.status === "no-config" ? (
+              <Button onClick={() => navigate("settings", "discord")}>Set up</Button>
+            ) : s.status === "error" ? (
+              <Button onClick={reconnectDiscord}>Retry</Button>
+            ) : undefined
+          }
         />
       </>
     );
