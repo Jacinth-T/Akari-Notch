@@ -75,31 +75,35 @@ pub fn media_get(state: State<'_, MediaState>) -> Option<NowPlaying> {
     Some(np)
 }
 
-// Async so the blocking `join()` doesn't stall the main thread.
+// Async so the blocking `join()` doesn't stall the main thread or async runtime workers.
 #[tauri::command]
 pub async fn media_control(state: State<'_, MediaState>, action: String, position: Option<f64>) -> Result<(), String> {
     let shown = state.app_id();
-    let run = || -> windows::core::Result<()> {
-        let manager = SessionManager::RequestAsync()?.join()?;
-        let session = match sessions(&manager).into_iter().find(|s| app_id(s) == shown) {
-            Some(s) => s,
-            None => manager.GetCurrentSession()?,
+    tauri::async_runtime::spawn_blocking(move || {
+        let run = || -> windows::core::Result<()> {
+            let manager = SessionManager::RequestAsync()?.join()?;
+            let session = match sessions(&manager).into_iter().find(|s| app_id(s) == shown) {
+                Some(s) => s,
+                None => manager.GetCurrentSession()?,
+            };
+            match action.as_str() {
+                "toggle" => session.TryTogglePlayPauseAsync()?.join()?,
+                "next" => session.TrySkipNextAsync()?.join()?,
+                "previous" => session.TrySkipPreviousAsync()?.join()?,
+                "seek" => {
+                    // Position relative to the timeline start, in 100 ns ticks.
+                    let start = session.GetTimelineProperties()?.StartTime()?.Duration;
+                    let ticks = start + (position.unwrap_or(0.0).max(0.0) * 10_000_000.0) as i64;
+                    session.TryChangePlaybackPositionAsync(ticks)?.join()?
+                }
+                _ => false,
+            };
+            Ok(())
         };
-        match action.as_str() {
-            "toggle" => session.TryTogglePlayPauseAsync()?.join()?,
-            "next" => session.TrySkipNextAsync()?.join()?,
-            "previous" => session.TrySkipPreviousAsync()?.join()?,
-            "seek" => {
-                // Position relative to the timeline start, in 100 ns ticks.
-                let start = session.GetTimelineProperties()?.StartTime()?.Duration;
-                let ticks = start + (position.unwrap_or(0.0).max(0.0) * 10_000_000.0) as i64;
-                session.TryChangePlaybackPositionAsync(ticks)?.join()?
-            }
-            _ => false,
-        };
-        Ok(())
-    };
-    run().map_err(|e| e.message())
+        run().map_err(|e| e.message())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 const POLL: Duration = Duration::from_millis(400);

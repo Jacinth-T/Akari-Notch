@@ -103,15 +103,26 @@ fn publish(app: &AppHandle, snap: Snapshot) {
     let _ = app.emit("discord://state", snap);
 }
 
+fn publish_if_current(app: &AppHandle, generation: u64, snap: Snapshot) {
+    let state = app.state::<DiscordState>();
+    let mut last = state.last.lock().unwrap();
+    if state.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    *last = Some(snap.clone());
+    drop(last);
+    let _ = app.emit("discord://state", snap);
+}
+
 fn current(app: &AppHandle, generation: u64) -> bool {
     app.state::<DiscordState>().generation.load(Ordering::SeqCst) == generation
 }
 
 async fn run(app: AppHandle, generation: u64, client_id: String, mut actions: mpsc::UnboundedReceiver<String>) {
     while current(&app, generation) {
-        publish(&app, Snapshot { status: "connecting".into(), ..Default::default() });
+        publish_if_current(&app, generation, Snapshot { status: "connecting".into(), ..Default::default() });
         let Some(pipe) = connect().await else {
-            publish(&app, Snapshot { status: "no-client".into(), ..Default::default() });
+            publish_if_current(&app, generation, Snapshot { status: "no-client".into(), ..Default::default() });
             tokio::time::sleep(RETRY).await;
             continue;
         };
@@ -120,8 +131,12 @@ async fn run(app: AppHandle, generation: u64, client_id: String, mut actions: mp
             if !current(&app, generation) {
                 return;
             }
+            if is_declined_error(&e) {
+                publish_if_current(&app, generation, Snapshot { status: "error".into(), error: Some("Authorization declined".into()), call: None });
+                return;
+            }
             let status = if e == "closed" { "no-client" } else { "error" };
-            publish(&app, Snapshot { status: status.into(), error: (e != "closed").then_some(e), call: None });
+            publish_if_current(&app, generation, Snapshot { status: status.into(), error: (e != "closed").then_some(e), call: None });
         }
         tokio::time::sleep(RETRY).await;
     }
@@ -219,7 +234,7 @@ impl Session {
                 }
                 "AUTHORIZE" => {
                     let msg = data["message"].as_str().unwrap_or("Declined");
-                    Err(if msg.contains("redirect_uri") || msg.contains("Redirect URI") { "Add http://localhost as a redirect in the developer portal".into() } else { msg.to_string() })
+                    Err(classify_authorize_error(msg))
                 }
                 _ => Ok(()),
             };
@@ -387,7 +402,7 @@ impl Session {
             c.speaking = self.me.as_ref().is_some_and(|me| self.speaking.get(me).copied().unwrap_or(false));
             c
         });
-        publish(&self.app, Snapshot { status: self.status.clone(), error: None, call });
+        publish_if_current(&self.app, self.generation, Snapshot { status: self.status.clone(), error: None, call });
     }
 
     async fn subscribe(&mut self, evt: &str, args: Value) -> Res<()> {
@@ -437,6 +452,22 @@ fn member(v: &Value) -> Member {
     Member { id, name, avatar, speaking: false, muted }
 }
 
+fn classify_authorize_error(msg: &str) -> String {
+    if msg.contains("redirect_uri") || msg.contains("Redirect URI") {
+        return "Add http://localhost as a redirect in the developer portal".into();
+    }
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("declin") || lower.contains("cancel") || lower.contains("denied") {
+        "declined".into()
+    } else {
+        msg.to_string()
+    }
+}
+
+fn is_declined_error(err: &str) -> bool {
+    err == "declined"
+}
+
 /// Minimal URL encoding for form fields.
 fn encode(s: &str) -> String {
     s.bytes()
@@ -445,4 +476,23 @@ fn encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_authorize_error, is_declined_error};
+
+    #[test]
+    fn authorize_declined_stops_retrying() {
+        for msg in ["Declined", "User cancelled", "Access denied"] {
+            let err = classify_authorize_error(msg);
+            assert!(is_declined_error(&err), "expected declined for {msg:?}, got {err:?}");
+        }
+        let redirect = classify_authorize_error("Invalid redirect_uri");
+        assert!(!is_declined_error(&redirect));
+        assert!(redirect.contains("http://localhost"));
+        let other = classify_authorize_error("Internal error");
+        assert!(!is_declined_error(&other));
+        assert_eq!(other, "Internal error");
+    }
 }

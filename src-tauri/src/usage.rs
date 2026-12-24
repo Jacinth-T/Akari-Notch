@@ -72,7 +72,7 @@ pub struct Window {
 
 #[tauri::command]
 pub async fn usage_fetch(providers: Vec<String>, app: AppHandle, state: State<'_, UsageState>) -> Result<Vec<Provider>, String> {
-    load_disk_cache(&app, &state);
+    load_disk_cache(&app, &state).await;
     let mut out = Vec::new();
     for id in providers {
         if !matches!(id.as_str(), "claude" | "codex" | "gemini" | "cursor") {
@@ -104,10 +104,11 @@ pub async fn usage_fetch(providers: Vec<String>, app: AppHandle, state: State<'_
                 e.wait.unwrap_or(cache_for(&id)),
             ),
         };
-        state.cache.lock().unwrap().insert(id, (now_ms() + wait.as_millis() as u64, provider.clone()));
+        let wait_ms = wait.as_millis().min(u64::MAX as u128) as u64;
+        state.cache.lock().unwrap().insert(id, (now_ms().saturating_add(wait_ms), provider.clone()));
         out.push(provider);
     }
-    save_disk_cache(&app, &state);
+    save_disk_cache(&app, &state).await;
     Ok(out)
 }
 
@@ -133,30 +134,37 @@ fn client() -> Result<reqwest::Client, Fail> {
     reqwest::Client::builder().timeout(Duration::from_secs(10)).build().map_err(|_| Fail::new("failed"))
 }
 
-/// Maps HTTP status to error codes; 429 uses Retry-After (at least BACKOFF_429).
+/// Maps HTTP status to error codes; 429 uses Retry-After (bounded to BACKOFF_429..=MAX_BACKOFF_429).
 fn check(res: &reqwest::Response) -> Result<(), Fail> {
     match res.status().as_u16() {
         200 => Ok(()),
         401 | 403 => Err(Fail::new("expired")),
         429 => {
-            let retry = res
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(BACKOFF_429)
-                .max(BACKOFF_429);
+            let retry = parse_retry_after(res.headers().get("retry-after").and_then(|v| v.to_str().ok()));
             Err(Fail { code: "rate-limited".into(), wait: Some(retry) })
         }
         _ => Err(Fail::new("failed")),
     }
 }
 
+const MAX_BACKOFF_429: Duration = Duration::from_secs(86_400);
+
+fn parse_retry_after(header: Option<&str>) -> Duration {
+    header
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| Duration::from_secs(s).min(MAX_BACKOFF_429))
+        .unwrap_or(BACKOFF_429)
+        .clamp(BACKOFF_429, MAX_BACKOFF_429)
+}
+
 // ---------- Claude ----------
 
 async fn fetch_claude() -> Result<Provider, Fail> {
-    let creds = read_json(&home().join(".claude").join(".credentials.json")).ok_or("not-found")?;
+    let creds = tauri::async_runtime::spawn_blocking(|| read_json(&home().join(".claude").join(".credentials.json")))
+        .await
+        .ok()
+        .flatten()
+        .ok_or("not-found")?;
     let oauth = &creds["claudeAiOauth"];
     let token = oauth["accessToken"].as_str().ok_or("not-signed-in")?;
     if oauth["expiresAt"].as_u64().is_some_and(|exp| exp < now_ms()) {
@@ -195,12 +203,16 @@ async fn fetch_codex() -> Result<Provider, Fail> {
     match fetch_codex_live().await {
         Ok(p) => Ok(p),
         // Live failed (old CLI, offline) → last state from the session files.
-        Err(live) => codex_from_sessions().ok_or(live),
+        Err(live) => tauri::async_runtime::spawn_blocking(codex_from_sessions).await.ok().flatten().ok_or(live),
     }
 }
 
 async fn fetch_codex_live() -> Result<Provider, Fail> {
-    let auth = read_json(&home().join(".codex").join("auth.json")).ok_or("not-found")?;
+    let auth = tauri::async_runtime::spawn_blocking(|| read_json(&home().join(".codex").join("auth.json")))
+        .await
+        .ok()
+        .flatten()
+        .ok_or("not-found")?;
     let tokens = &auth["tokens"];
     let token = tokens["access_token"].as_str().ok_or("not-signed-in")?;
     let mut req = client()?.get("https://chatgpt.com/backend-api/wham/usage").bearer_auth(token).header("User-Agent", "codex_cli_rs");
@@ -332,7 +344,11 @@ async fn fetch_gemini(state: &UsageState) -> Result<Provider, Fail> {
 
 /// Valid Gemini CLI access token; refreshed in memory if expired (the file is untouched).
 async fn gemini_token(state: &UsageState) -> Result<String, Fail> {
-    let creds = read_json(&home().join(".gemini").join("oauth_creds.json")).ok_or("not-found")?;
+    let creds = tauri::async_runtime::spawn_blocking(|| read_json(&home().join(".gemini").join("oauth_creds.json")))
+        .await
+        .ok()
+        .flatten()
+        .ok_or("not-found")?;
     let expiry = creds["expiry_date"].as_u64().unwrap_or(0);
     if let Some(token) = creds["access_token"].as_str().filter(|_| expiry > now_ms() + 60_000) {
         return Ok(token.to_string());
@@ -370,8 +386,12 @@ fn pretty_model(id: &str) -> String {
 async fn fetch_cursor() -> Result<Provider, Fail> {
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from).ok_or("not-found")?;
     let db = appdata.join("Cursor").join("User").join("globalStorage").join("state.vscdb");
-    let bytes = std::fs::read(&db).map_err(|_| Fail::new("not-found"))?;
-    let jwt = find_jwt_after(&bytes, b"cursorAuth/accessToken").ok_or("not-signed-in")?;
+    let jwt = tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&db).map_err(|_| Fail::new("not-found"))?;
+        find_jwt_after(&bytes, b"cursorAuth/accessToken").ok_or_else(|| Fail::new("not-signed-in"))
+    })
+    .await
+    .map_err(|_| Fail::new("failed"))??;
     // "sub" in the token = "auth0|user_…" → user ID for the query and cookie.
     let payload = jwt.split('.').nth(1).and_then(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(p).ok()).ok_or("not-signed-in")?;
     let claims: Value = serde_json::from_slice(&payload).map_err(|_| Fail::new("not-signed-in"))?;
@@ -432,22 +452,44 @@ fn cache_path(app: &AppHandle) -> Option<PathBuf> {
     Some(dir.join("usage-cache.json"))
 }
 
-fn load_disk_cache(app: &AppHandle, state: &UsageState) {
-    let mut loaded = state.loaded.lock().unwrap();
-    if *loaded {
-        return;
+async fn load_disk_cache(app: &AppHandle, state: &UsageState) {
+    {
+        let mut loaded = state.loaded.lock().unwrap();
+        if *loaded {
+            return;
+        }
+        *loaded = true;
     }
-    *loaded = true;
-    let Some(saved) = cache_path(app).and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<HashMap<String, (u64, Provider)>>(&b).ok()) else { return };
-    state.cache.lock().unwrap().extend(saved);
+    let app = app.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || {
+        cache_path(&app)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice::<HashMap<String, (u64, Provider)>>(&b).ok())
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(saved) = saved {
+        state.cache.lock().unwrap().extend(saved);
+    }
 }
 
-fn save_disk_cache(app: &AppHandle, state: &UsageState) {
-    let Some(path) = cache_path(app) else { return };
-    let cache = state.cache.lock().unwrap();
+async fn save_disk_cache(app: &AppHandle, state: &UsageState) {
     // Only store real data, not bare errors.
-    let keep: HashMap<&String, &(u64, Provider)> = cache.iter().filter(|(_, (_, p))| !p.windows.is_empty()).collect();
-    let _ = std::fs::write(path, serde_json::to_vec(&keep).unwrap_or_default());
+    let keep: HashMap<String, (u64, Provider)> = state
+        .cache
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, (_, p))| !p.windows.is_empty())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let app = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = cache_path(&app) else { return };
+        let _ = std::fs::write(path, serde_json::to_vec(&keep).unwrap_or_default());
+    })
+    .await;
 }
 
 // ---------- Helpers ----------
@@ -510,9 +552,14 @@ fn parse_iso_ms(s: &str) -> Option<u64> {
     let sec: f64 = t.next().unwrap_or("0").parse().ok()?;
     let offset_min = match tz.chars().next() {
         Some(sign @ ('+' | '-')) => {
-            let mut p = tz[1..].split(':');
-            let oh: i64 = p.next()?.parse().ok()?;
-            let om: i64 = p.next().unwrap_or("0").parse().ok()?;
+            let body = &tz[1..];
+            let (oh, om) = if let Some((h_s, m_s)) = body.split_once(':') {
+                (h_s.parse::<i64>().ok()?, m_s.parse::<i64>().ok()?)
+            } else if body.len() == 4 && body.bytes().all(|b| b.is_ascii_digit()) {
+                (body[..2].parse::<i64>().ok()?, body[2..].parse::<i64>().ok()?)
+            } else {
+                (body.parse::<i64>().ok()?, 0)
+            };
             (oh * 60 + om) * if sign == '-' { -1 } else { 1 }
         }
         _ => 0,
@@ -530,7 +577,8 @@ fn parse_iso_ms(s: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_jwt_after, parse_iso_ms, pretty_model};
+    use super::{find_jwt_after, parse_iso_ms, parse_retry_after, pretty_model, BACKOFF_429, MAX_BACKOFF_429};
+    use std::time::Duration;
 
     #[test]
     fn iso() {
@@ -550,6 +598,21 @@ mod tests {
     fn jwt_scan() {
         let db = b"\x00\x01cursorAuth/accessToken\x07\x12eyJhbGc.eyJzdWIiOiJ4In0.sig-_x\x00more";
         assert_eq!(find_jwt_after(db, b"cursorAuth/accessToken").as_deref(), Some("eyJhbGc.eyJzdWIiOiJ4In0.sig-_x"));
+    }
+
+    #[test]
+    fn retry_after_is_bounded() {
+        assert_eq!(parse_retry_after(None), BACKOFF_429);
+        assert_eq!(parse_retry_after(Some("5")), BACKOFF_429);
+        assert_eq!(parse_retry_after(Some(" 1200 ")), Duration::from_secs(1200));
+        assert_eq!(parse_retry_after(Some("999999999")), MAX_BACKOFF_429);
+        assert_eq!(parse_retry_after(Some("99999999999999999999999999")), BACKOFF_429);
+    }
+
+    #[test]
+    fn iso_compact_offset() {
+        assert_eq!(parse_iso_ms("2026-10-04T14:00:00+0200"), Some(1_791_115_200_000));
+        assert_eq!(parse_iso_ms("2026-10-04T06:30:00-0530"), Some(1_791_115_200_000));
     }
 }
 
