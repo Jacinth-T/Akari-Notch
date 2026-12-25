@@ -273,6 +273,7 @@ pub fn scan_start_menu() -> Vec<AppEntry> {
         });
     }
 
+    drop(shell_link);
     if com_initialized {
         unsafe {
             CoUninitialize();
@@ -317,10 +318,27 @@ pub fn list_apps(state: State<'_, AppsState>) -> Vec<AppEntry> {
     }
 }
 
+/// Runs STA Shell COM work on a dedicated OS thread instead of Tokio's shared blocking pool,
+/// avoiding `RPC_E_CHANGED_MODE` if a pool thread was previously initialized as MTA.
+async fn run_sta<T, F>(name: &'static str, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())
+}
+
 /// Refreshes the cache by rescanning the Start Menu in the background and returns the new list.
 #[tauri::command]
 pub async fn refresh_apps(app: AppHandle) -> Result<Vec<AppEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    run_sta("notch-apps-scan", move || {
         let scanned = scan_start_menu();
         if let Some(state) = app.try_state::<AppsState>() {
             *state.apps.lock().unwrap() = scanned.clone();
@@ -329,7 +347,6 @@ pub async fn refresh_apps(app: AppHandle) -> Result<Vec<AppEntry>, String> {
         scanned
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 /// Executes a .lnk shortcut, .exe, or URL using ShellExecute.
@@ -431,7 +448,7 @@ pub async fn launch_target_admin(
     let _ = window.set_always_on_top(false);
     let own_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
 
-    let res = tauri::async_runtime::spawn_blocking(move || {
+    let res = run_sta("notch-runas", move || {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
         let wide_path: Vec<u16> = trimmed.encode_utf16().chain(Some(0)).collect();
         let mut info = SHELLEXECUTEINFOW {
@@ -455,8 +472,7 @@ pub async fn launch_target_admin(
             Err(e) => Err(format!("Failed to launch '{}' as administrator: {}", trimmed, e)),
         }
     })
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
 
     if let Some(display) = app.try_state::<DisplayState>() {
         display.set_dialog_open(false);
@@ -658,9 +674,7 @@ pub async fn pick_app_file(
     let _ = window.set_always_on_top(false);
     let own_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
 
-    let res = tauri::async_runtime::spawn_blocking(move || open_app_file_dialog(own_hwnd))
-        .await
-        .map_err(|e| e.to_string())?;
+    let res = run_sta("notch-dialog", move || open_app_file_dialog(own_hwnd)).await?;
 
     if let Some(display) = app.try_state::<DisplayState>() {
         display.set_dialog_open(false);
@@ -690,9 +704,7 @@ where
     let _ = window.set_always_on_top(false);
     let own_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
 
-    let res = tauri::async_runtime::spawn_blocking(move || f(own_hwnd))
-        .await
-        .map_err(|e| e.to_string())?;
+    let res = run_sta("notch-dialog", move || f(own_hwnd)).await?;
 
     if let Some(display) = app.try_state::<DisplayState>() {
         display.set_dialog_open(false);
@@ -777,6 +789,10 @@ fn open_icon_file_dialog(own_hwnd: Option<isize>) -> Result<Option<String>, Stri
         return Err("unsupported".to_string());
     }
 
+    const MAX_ICON_FILE_BYTES: u64 = 50 * 1024 * 1024;
+    if std::fs::metadata(path).ok().is_none_or(|m| m.len() > MAX_ICON_FILE_BYTES) {
+        return Err("invalid_image".to_string());
+    }
     let img = image::open(path).map_err(|_| "invalid_image".to_string())?;
     let resized = img.resize(128, 128, image::imageops::FilterType::Lanczos3);
     let mut png = Vec::new();
@@ -844,6 +860,17 @@ fn clean_disk_cache(cache_dir: &Path, current_id: &str, current_file: &str) {
     }
 }
 
+const MAX_ICON_DIM: i32 = 4096;
+
+fn checked_bitmap_buf_len(w: i32, h: i32) -> Option<(i32, i32, usize)> {
+    let h = h.checked_abs()?;
+    if w <= 0 || h <= 0 || w > MAX_ICON_DIM || h > MAX_ICON_DIM {
+        return None;
+    }
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    Some((w, h, len))
+}
+
 /// Converts a Win32 HBITMAP to an RgbaImage, handling alpha premultiplication.
 unsafe fn hbitmap_to_rgba(hbitmap: HBITMAP) -> Option<image::RgbaImage> {
     let mut bm = BITMAP::default();
@@ -855,11 +882,7 @@ unsafe fn hbitmap_to_rgba(hbitmap: HBITMAP) -> Option<image::RgbaImage> {
     {
         return None;
     }
-    let w = bm.bmWidth;
-    let h = bm.bmHeight.abs();
-    if w <= 0 || h <= 0 {
-        return None;
-    }
+    let (w, h, buf_len) = checked_bitmap_buf_len(bm.bmWidth, bm.bmHeight)?;
     let mut bmi = BITMAPINFO::default();
     bmi.bmiHeader = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -870,7 +893,7 @@ unsafe fn hbitmap_to_rgba(hbitmap: HBITMAP) -> Option<image::RgbaImage> {
         biCompression: BI_RGB.0,
         ..Default::default()
     };
-    let mut px = vec![0u8; (w * h * 4) as usize];
+    let mut px = vec![0u8; buf_len];
     let dc = CreateCompatibleDC(None);
     let lines = GetDIBits(
         dc,
@@ -971,7 +994,7 @@ pub async fn get_path_icon(path: String) -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
+    run_sta("notch-lp-icon", move || {
         let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
 
         let mut png_bytes = extract_shell_item_icon_size(&trimmed, 128);
@@ -1009,7 +1032,6 @@ pub async fn get_path_icon(path: String) -> Result<Option<String>, String> {
         })
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 /// Converts a Win32 HICON to PNG bytes.
@@ -1026,10 +1048,7 @@ unsafe fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
         {
             return None;
         }
-        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-        if w <= 0 || h <= 0 {
-            return None;
-        }
+        let (w, h, buf_len) = checked_bitmap_buf_len(bm.bmWidth, bm.bmHeight)?;
         let mut bmi = BITMAPINFO::default();
         bmi.bmiHeader = BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -1040,7 +1059,7 @@ unsafe fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
             biCompression: BI_RGB.0,
             ..Default::default()
         };
-        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut px = vec![0u8; buf_len];
         let dc = CreateCompatibleDC(None);
         let lines = GetDIBits(
             dc,
@@ -1146,7 +1165,7 @@ pub async fn get_app_icon(
 
     // 2. Background worker: check disk cache and extract if needed
     let app_handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    run_sta("notch-app-icon", move || {
         // Double-check memory cache in case another task populated it
         if let Some(app_state) = app_handle.try_state::<AppsState>() {
             if let Some(cached) = app_state.icon_cache.lock().unwrap().get(&id) {
@@ -1226,7 +1245,6 @@ pub async fn get_app_icon(
         Some(data_url)
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1372,5 +1390,15 @@ mod tests {
         assert!(should_skip_name("Readme.txt"));
         assert!(should_skip_name("Help and Support"));
         assert!(should_skip_name("Documentation"));
+    }
+
+    #[test]
+    fn checked_bitmap_buf_len_rejects_overflow_and_invalid_dims() {
+        assert_eq!(checked_bitmap_buf_len(0, 32), None);
+        assert_eq!(checked_bitmap_buf_len(32, 0), None);
+        assert_eq!(checked_bitmap_buf_len(-4, 32), None);
+        assert_eq!(checked_bitmap_buf_len(32, i32::MIN), None);
+        assert_eq!(checked_bitmap_buf_len(65536, 65536), None);
+        assert_eq!(checked_bitmap_buf_len(32, -32), Some((32, 32, 4096)));
     }
 }

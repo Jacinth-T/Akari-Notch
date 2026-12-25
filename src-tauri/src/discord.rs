@@ -103,15 +103,26 @@ fn publish(app: &AppHandle, snap: Snapshot) {
     let _ = app.emit("discord://state", snap);
 }
 
+fn publish_if_current(app: &AppHandle, generation: u64, snap: Snapshot) {
+    let state = app.state::<DiscordState>();
+    let mut last = state.last.lock().unwrap();
+    if state.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    *last = Some(snap.clone());
+    drop(last);
+    let _ = app.emit("discord://state", snap);
+}
+
 fn current(app: &AppHandle, generation: u64) -> bool {
     app.state::<DiscordState>().generation.load(Ordering::SeqCst) == generation
 }
 
 async fn run(app: AppHandle, generation: u64, client_id: String, mut actions: mpsc::UnboundedReceiver<String>) {
     while current(&app, generation) {
-        publish(&app, Snapshot { status: "connecting".into(), ..Default::default() });
+        publish_if_current(&app, generation, Snapshot { status: "connecting".into(), ..Default::default() });
         let Some(pipe) = connect().await else {
-            publish(&app, Snapshot { status: "no-client".into(), ..Default::default() });
+            publish_if_current(&app, generation, Snapshot { status: "no-client".into(), ..Default::default() });
             tokio::time::sleep(RETRY).await;
             continue;
         };
@@ -120,8 +131,12 @@ async fn run(app: AppHandle, generation: u64, client_id: String, mut actions: mp
             if !current(&app, generation) {
                 return;
             }
+            if is_declined_error(&e) {
+                publish_if_current(&app, generation, Snapshot { status: "error".into(), error: Some("Authorization declined".into()), call: None });
+                return;
+            }
             let status = if e == "closed" { "no-client" } else { "error" };
-            publish(&app, Snapshot { status: status.into(), error: (e != "closed").then_some(e), call: None });
+            publish_if_current(&app, generation, Snapshot { status: status.into(), error: (e != "closed").then_some(e), call: None });
         }
         tokio::time::sleep(RETRY).await;
     }
@@ -219,7 +234,7 @@ impl Session {
                 }
                 "AUTHORIZE" => {
                     let msg = data["message"].as_str().unwrap_or("Declined");
-                    Err(if msg.contains("redirect_uri") || msg.contains("Redirect URI") { "Add http://localhost as a redirect in the developer portal".into() } else { msg.to_string() })
+                    Err(classify_authorize_error(msg))
                 }
                 _ => Ok(()),
             };
@@ -387,7 +402,7 @@ impl Session {
             c.speaking = self.me.as_ref().is_some_and(|me| self.speaking.get(me).copied().unwrap_or(false));
             c
         });
-        publish(&self.app, Snapshot { status: self.status.clone(), error: None, call });
+        publish_if_current(&self.app, self.generation, Snapshot { status: self.status.clone(), error: None, call });
     }
 
     async fn subscribe(&mut self, evt: &str, args: Value) -> Res<()> {
@@ -413,11 +428,21 @@ impl Session {
     }
 }
 
+const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
+
+fn parse_frame_header(head: [u8; 8]) -> Res<(u32, usize)> {
+    let op = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+    let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+    if len > MAX_FRAME_LEN {
+        return Err("Frame too large".into());
+    }
+    Ok((op, len))
+}
+
 async fn read_frame(reader: &mut ReadHalf<NamedPipeClient>) -> Res<(u32, Value)> {
     let mut head = [0u8; 8];
     reader.read_exact(&mut head).await.map_err(|_| "closed".to_string())?;
-    let op = u32::from_le_bytes(head[..4].try_into().unwrap());
-    let len = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
+    let (op, len) = parse_frame_header(head)?;
     let mut body = vec![0u8; len];
     reader.read_exact(&mut body).await.map_err(|_| "closed".to_string())?;
     Ok((op, serde_json::from_slice(&body).unwrap_or_default()))
@@ -437,6 +462,22 @@ fn member(v: &Value) -> Member {
     Member { id, name, avatar, speaking: false, muted }
 }
 
+fn classify_authorize_error(msg: &str) -> String {
+    if msg.contains("redirect_uri") || msg.contains("Redirect URI") {
+        return "Add http://localhost as a redirect in the developer portal".into();
+    }
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("declin") || lower.contains("cancel") || lower.contains("denied") {
+        "declined".into()
+    } else {
+        msg.to_string()
+    }
+}
+
+fn is_declined_error(err: &str) -> bool {
+    err == "declined"
+}
+
 /// Minimal URL encoding for form fields.
 fn encode(s: &str) -> String {
     s.bytes()
@@ -445,4 +486,33 @@ fn encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_authorize_error, is_declined_error, parse_frame_header, MAX_FRAME_LEN};
+
+    #[test]
+    fn authorize_declined_stops_retrying() {
+        for msg in ["Declined", "User cancelled", "Access denied"] {
+            let err = classify_authorize_error(msg);
+            assert!(is_declined_error(&err), "expected declined for {msg:?}, got {err:?}");
+        }
+        let redirect = classify_authorize_error("Invalid redirect_uri");
+        assert!(!is_declined_error(&redirect));
+        assert!(redirect.contains("http://localhost"));
+        let other = classify_authorize_error("Internal error");
+        assert!(!is_declined_error(&other));
+        assert_eq!(other, "Internal error");
+    }
+
+    #[test]
+    fn frame_header_rejects_oversized_len() {
+        let mut head = [0u8; 8];
+        head[..4].copy_from_slice(&1u32.to_le_bytes());
+        head[4..].copy_from_slice(&((MAX_FRAME_LEN as u32) + 1).to_le_bytes());
+        assert!(parse_frame_header(head).is_err());
+        head[4..].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(parse_frame_header(head), Ok((1, 64)));
+    }
 }

@@ -89,10 +89,7 @@ pub async fn stream_chat(
         "openai" => "https://api.openai.com/v1/chat/completions".to_string(),
         "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
         "custom" => {
-            let base = config.base_url.as_deref().unwrap_or("").trim().trim_end_matches('/');
-            if !(base.starts_with("https://") || base.starts_with("http://localhost") || base.starts_with("http://127.0.0.1")) {
-                return Err("Base URL must start with https://".into());
-            }
+            let base = validate_custom_base_url(config.base_url.as_deref().unwrap_or(""))?;
             format!("{base}/chat/completions")
         }
         other => return Err(format!("Unknown provider: {other}")),
@@ -147,23 +144,22 @@ pub async fn stream_chat(
         return Err(http_error(status, &text));
     }
 
-    // Read SSE line by line; a chunk can end mid-line.
-    let mut buffer = String::new();
+    // Read SSE line by line on raw bytes so multi-byte UTF-8 chars split across chunks stay intact.
+    let mut buffer: Vec<u8> = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|e| format!("Connection lost: {}", short(&e.to_string())))? {
         if cancelled() {
             return Ok(());
         }
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(pos) = buffer.find('\n') {
-            let line: String = buffer.drain(..=pos).collect();
+        buffer.extend_from_slice(&chunk);
+        for line in drain_sse_lines(&mut buffer) {
             let Some(data) = line.trim().strip_prefix("data:") else { continue };
             let data = data.trim();
             if data == "[DONE]" {
                 return Ok(());
             }
             let Ok(event) = serde_json::from_str::<Value>(data) else { continue };
-            if let Some(err) = event.get("error") {
-                return Err(err["message"].as_str().unwrap_or("Error from provider").to_string());
+            if let Some(msg) = sse_error(&event) {
+                return Err(msg);
             }
             let text = if anthropic {
                 (event["type"] == "content_block_delta" && event["delta"]["type"] == "text_delta")
@@ -196,4 +192,75 @@ fn http_error(status: u16, body: &str) -> String {
 fn short(s: &str) -> String {
     let s = s.trim();
     if s.chars().count() > 160 { format!("{}…", s.chars().take(160).collect::<String>()) } else { s.to_string() }
+}
+
+fn validate_custom_base_url(raw: &str) -> Result<String, String> {
+    let base = raw.trim().trim_end_matches('/');
+    if let Some(rest) = base.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if !host.is_empty() && !host.starts_with(':') {
+            return Ok(base.to_string());
+        }
+        return Err("Base URL must include a host".into());
+    }
+    if let Some(rest) = base.strip_prefix("http://") {
+        let local_ok = ["localhost", "127.0.0.1", "[::1]"].iter().any(|h| {
+            rest.strip_prefix(h)
+                .is_some_and(|after| after.is_empty() || after.starts_with(':') || after.starts_with('/'))
+        });
+        if local_ok {
+            return Ok(base.to_string());
+        }
+    }
+    Err("Base URL must start with https:// (or http://localhost)".into())
+}
+
+fn drain_sse_lines(buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        let line: Vec<u8> = buf.drain(..=pos).collect();
+        lines.push(String::from_utf8_lossy(&line).into_owned());
+    }
+    lines
+}
+
+fn sse_error(event: &Value) -> Option<String> {
+    event
+        .get("error")
+        .filter(|v| !v.is_null())
+        .map(|err| err["message"].as_str().unwrap_or("Error from provider").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{drain_sse_lines, sse_error, validate_custom_base_url};
+    use serde_json::json;
+
+    #[test]
+    fn custom_base_url_rejects_host_prefix_spoof() {
+        assert!(validate_custom_base_url("http://localhost.attacker.example/v1").is_err());
+        assert!(validate_custom_base_url("http://127.0.0.1.evil.com").is_err());
+        assert!(validate_custom_base_url("http://localhost:8080/v1").is_ok());
+        assert!(validate_custom_base_url("http://127.0.0.1:11434").is_ok());
+        assert!(validate_custom_base_url("https://api.example.com/v1").is_ok());
+    }
+
+    #[test]
+    fn sse_utf8_reassembles_split_multibyte_char() {
+        let full = "data: {\"t\":\"€😀\"}\n".as_bytes();
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&full[..14]);
+        assert!(drain_sse_lines(&mut buf).is_empty());
+        buf.extend_from_slice(&full[14..]);
+        let lines = drain_sse_lines(&mut buf);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("€😀"));
+    }
+
+    #[test]
+    fn sse_null_error_is_ignored() {
+        assert_eq!(sse_error(&json!({ "error": null })), None);
+        assert_eq!(sse_error(&json!({ "error": { "message": "boom" } })).as_deref(), Some("boom"));
+        assert_eq!(sse_error(&json!({ "error": {} })).as_deref(), Some("Error from provider"));
+    }
 }

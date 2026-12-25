@@ -24,10 +24,20 @@ pub fn read(name: &str) -> Option<String> {
     unsafe {
         let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
         CredReadW(&target, CRED_TYPE_GENERIC, None, &mut cred).ok()?;
-        let blob = std::slice::from_raw_parts((*cred).CredentialBlob, (*cred).CredentialBlobSize as usize);
-        let value = String::from_utf8(blob.to_vec()).ok();
+        let value = decode_credential_blob((*cred).CredentialBlob, (*cred).CredentialBlobSize as usize);
         CredFree(cred as *const _);
         value
+    }
+}
+
+unsafe fn decode_credential_blob(ptr: *const u8, size: usize) -> Option<String> {
+    if size == 0 {
+        Some(String::new())
+    } else if ptr.is_null() {
+        None
+    } else {
+        let blob = std::slice::from_raw_parts(ptr, size);
+        String::from_utf8(blob.to_vec()).ok()
     }
 }
 
@@ -63,4 +73,21 @@ pub fn secret_delete(name: String) -> Result<(), String> {
 #[tauri::command]
 pub fn secret_has(name: String) -> bool {
     read(&name).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_credential_blob;
+
+    #[test]
+    fn decode_credential_blob_handles_null_pointer() {
+        unsafe {
+            assert_eq!(decode_credential_blob(std::ptr::null(), 0).as_deref(), Some(""));
+            assert_eq!(decode_credential_blob(std::ptr::null(), 8), None);
+            let data = b"secret";
+            assert_eq!(decode_credential_blob(data.as_ptr(), data.len()).as_deref(), Some("secret"));
+            let bad = [0xffu8, 0xfe];
+            assert_eq!(decode_credential_blob(bad.as_ptr(), bad.len()), None);
+        }
+    }
 }

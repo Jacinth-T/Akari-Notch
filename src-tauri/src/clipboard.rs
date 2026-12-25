@@ -201,9 +201,15 @@ pub async fn clipboard_preview(id: u64, state: State<'_, ClipboardState>) -> Res
     };
     let Some(source) = source else { return Ok(None) };
     tauri::async_runtime::spawn_blocking(move || {
+        const MAX_PREVIEW_FILE_BYTES: u64 = 50 * 1024 * 1024;
         let rgba = match source {
             Source::Png(png) => image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()?.to_rgba8(),
-            Source::File(path) => image::open(path).ok()?.to_rgba8(),
+            Source::File(path) => {
+                if std::fs::metadata(&path).ok()?.len() > MAX_PREVIEW_FILE_BYTES {
+                    return None;
+                }
+                image::open(path).ok()?.to_rgba8()
+            }
         };
         let (width, height) = rgba.dimensions();
         let scale = (PREVIEW_SIZE as f32 / width.max(height) as f32).min(1.0);
@@ -268,12 +274,15 @@ pub fn spawn(app: AppHandle) {
 
             let mode = state.mode.load(Ordering::Relaxed);
             // Another app may hold the clipboard briefly; try again next round.
-            let content = if mode == MODE_OFF || formats.is_private() {
+            let content = if mode == MODE_OFF {
                 Some(None)
-            } else if mode == MODE_TEXT {
-                read_text()
             } else {
-                read_content()
+                match formats.is_private() {
+                    Some(true) => Some(None),
+                    None => None,
+                    Some(false) if mode == MODE_TEXT => read_text(),
+                    Some(false) => read_content(),
+                }
             };
             let Some(content) = content else { continue };
             *state.last_seq.lock().unwrap() = seq;
@@ -308,27 +317,39 @@ impl PrivateFormats {
         }
     }
 
-    fn is_private(&self) -> bool {
+    fn is_private(&self) -> Option<bool> {
         let available = |f: u32| f != 0 && unsafe { IsClipboardFormatAvailable(f) }.is_ok();
         if self.exclude.iter().any(|&f| available(f)) {
-            return true;
+            return Some(true);
         }
-        available(self.can_include) && read_dword(self.can_include) == Some(0)
+        if available(self.can_include) {
+            return can_include_is_private(read_dword(self.can_include));
+        }
+        Some(false)
     }
 }
 
-fn read_dword(format: u32) -> Option<u32> {
+fn can_include_is_private(read_result: Option<Option<u32>>) -> Option<bool> {
+    read_result.map(|v| v == Some(0))
+}
+
+unsafe fn read_u32_unaligned(ptr: *const u8) -> u32 {
+    std::ptr::read_unaligned(ptr as *const u32)
+}
+
+/// `None` = OpenClipboard failed (retry); `Some(None)` = format missing/short; `Some(Some(v))` = DWORD value.
+fn read_dword(format: u32) -> Option<Option<u32>> {
     unsafe {
         OpenClipboard(None).ok()?;
         let value = GetClipboardData(format).ok().and_then(|handle| {
             let global = HGLOBAL(handle.0);
-            let ptr = GlobalLock(global) as *const u32;
-            let value = (!ptr.is_null() && GlobalSize(global) >= 4).then(|| *ptr);
+            let ptr = GlobalLock(global) as *const u8;
+            let value = (!ptr.is_null() && GlobalSize(global) >= 4).then(|| read_u32_unaligned(ptr));
             let _ = GlobalUnlock(global);
             value
         });
         let _ = CloseClipboard();
-        value
+        Some(value)
     }
 }
 
@@ -491,5 +512,21 @@ mod tests {
         assert!(back == shot, "pixels changed");
         assert!(stored.png.len() * 5 < raw, "not compressed enough");
         assert!(stored.thumbnail.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn can_include_retries_when_open_clipboard_fails() {
+        assert_eq!(can_include_is_private(None), None);
+        assert_eq!(can_include_is_private(Some(Some(0))), Some(true));
+        assert_eq!(can_include_is_private(Some(Some(1))), Some(false));
+        assert_eq!(can_include_is_private(Some(None)), Some(false));
+    }
+
+    #[test]
+    fn read_u32_unaligned_works_at_odd_offset() {
+        let mut buf = [0u8; 5];
+        buf[1..5].copy_from_slice(&0x1234_5678u32.to_ne_bytes());
+        let val = unsafe { read_u32_unaligned(buf.as_ptr().add(1)) };
+        assert_eq!(val, 0x1234_5678);
     }
 }

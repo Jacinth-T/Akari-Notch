@@ -75,31 +75,35 @@ pub fn media_get(state: State<'_, MediaState>) -> Option<NowPlaying> {
     Some(np)
 }
 
-// Async so the blocking `join()` doesn't stall the main thread.
+// Async so the blocking `join()` doesn't stall the main thread or async runtime workers.
 #[tauri::command]
 pub async fn media_control(state: State<'_, MediaState>, action: String, position: Option<f64>) -> Result<(), String> {
     let shown = state.app_id();
-    let run = || -> windows::core::Result<()> {
-        let manager = SessionManager::RequestAsync()?.join()?;
-        let session = match sessions(&manager).into_iter().find(|s| app_id(s) == shown) {
-            Some(s) => s,
-            None => manager.GetCurrentSession()?,
+    tauri::async_runtime::spawn_blocking(move || {
+        let run = || -> windows::core::Result<()> {
+            let manager = SessionManager::RequestAsync()?.join()?;
+            let session = match sessions(&manager).into_iter().find(|s| app_id(s) == shown) {
+                Some(s) => s,
+                None => manager.GetCurrentSession()?,
+            };
+            match action.as_str() {
+                "toggle" => session.TryTogglePlayPauseAsync()?.join()?,
+                "next" => session.TrySkipNextAsync()?.join()?,
+                "previous" => session.TrySkipPreviousAsync()?.join()?,
+                "seek" => {
+                    // Position relative to the timeline start, in 100 ns ticks.
+                    let start = session.GetTimelineProperties()?.StartTime()?.Duration;
+                    let ticks = start + (position.unwrap_or(0.0).max(0.0) * 10_000_000.0) as i64;
+                    session.TryChangePlaybackPositionAsync(ticks)?.join()?
+                }
+                _ => false,
+            };
+            Ok(())
         };
-        match action.as_str() {
-            "toggle" => session.TryTogglePlayPauseAsync()?.join()?,
-            "next" => session.TrySkipNextAsync()?.join()?,
-            "previous" => session.TrySkipPreviousAsync()?.join()?,
-            "seek" => {
-                // Position relative to the timeline start, in 100 ns ticks.
-                let start = session.GetTimelineProperties()?.StartTime()?.Duration;
-                let ticks = start + (position.unwrap_or(0.0).max(0.0) * 10_000_000.0) as i64;
-                session.TryChangePlaybackPositionAsync(ticks)?.join()?
-            }
-            _ => false,
-        };
-        Ok(())
-    };
-    run().map_err(|e| e.message())
+        run().map_err(|e| e.message())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 const POLL: Duration = Duration::from_millis(400);
@@ -264,13 +268,16 @@ fn refresh_thumbnail(
     }
 }
 
+const MAX_THUMBNAIL_BYTES: u32 = 16 * 1024 * 1024;
+
+fn validate_thumbnail_size(size: u64) -> Option<u32> {
+    let size_u32 = u32::try_from(size).ok()?;
+    (size_u32 > 0 && size_u32 <= MAX_THUMBNAIL_BYTES).then_some(size_u32)
+}
+
 fn read_thumbnail_bytes(reference: &windows::Storage::Streams::IRandomAccessStreamReference) -> windows::core::Result<Vec<u8>> {
     let stream = reference.OpenReadAsync()?.join()?;
-    let size = stream.Size()?;
-    let size_u32 = u32::try_from(size).map_err(|_| windows::core::Error::empty())?;
-    if size_u32 == 0 {
-        return Err(windows::core::Error::empty());
-    }
+    let size_u32 = validate_thumbnail_size(stream.Size()?).ok_or_else(windows::core::Error::empty)?;
     let reader = DataReader::CreateDataReader(&stream)?;
     reader.LoadAsync(size_u32)?.join()?;
     let mut bytes = vec![0u8; size_u32 as usize];
@@ -441,5 +448,13 @@ mod tests {
         assert_eq!(state.data, first);
         assert!(state.update_from_bytes(&small_jpg));
         assert_ne!(state.data, first);
+    }
+
+    #[test]
+    fn thumbnail_size_is_capped() {
+        assert_eq!(validate_thumbnail_size(0), None);
+        assert_eq!(validate_thumbnail_size(MAX_THUMBNAIL_BYTES as u64), Some(MAX_THUMBNAIL_BYTES));
+        assert_eq!(validate_thumbnail_size(MAX_THUMBNAIL_BYTES as u64 + 1), None);
+        assert_eq!(validate_thumbnail_size(u64::MAX), None);
     }
 }
