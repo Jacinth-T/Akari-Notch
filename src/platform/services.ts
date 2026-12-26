@@ -275,16 +275,23 @@ export function probeFiles(paths: string[]): Promise<{ files: DroppedFile[]; ffm
   return Promise.resolve({ files, ffmpeg: false });
 }
 
-export function convertFiles(paths: string[], target: string, quality: number, maxSize: number | null): Promise<ConvertResult[]> {
-  if (isNative) return invoke("convert_files", { paths, target, quality, maxSize });
+export function convertFiles(
+  paths: string[],
+  target: string,
+  quality: number,
+  maxSize: number | null,
+  maxBytes: number | null = null,
+): Promise<ConvertResult[]> {
+  if (isNative) return invoke("convert_files", { paths, target, quality, maxSize, maxBytes });
   return new Promise((r) =>
     setTimeout(
       () =>
         r(
           paths.map((input) => {
             const ext = input.split(".").pop()?.toLowerCase();
-            if (ext === target) return { input, output: null, error: "Already in this format" };
-            return { input, output: input.replace(/\.[^.]+$/, `.${target}`), error: null };
+            if (ext === target && maxBytes === null) return { input, output: null, error: "Already in this format" };
+            const output = ext === target ? input.replace(/(\.[^.]+)$/, " (1)$1") : input.replace(/\.[^.]+$/, `.${target}`);
+            return { input, output, error: null };
           }),
         ),
       900,
