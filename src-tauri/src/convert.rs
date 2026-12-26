@@ -235,8 +235,11 @@ fn convert_one(input: &Path, target: &str, quality: u8, max_size: Option<u32>, m
         return Err("Refusing to overwrite input file".into());
     }
     match kind_of(&ext) {
+        "image" if ext == "gif" && matches!(target, "mp4" | "webm") => {
+            convert_media(input, &output, target, quality, effective_max_bytes, true)?
+        }
         "image" => convert_image(input, &output, target, quality, max_size, effective_max_bytes)?,
-        "audio" | "video" => convert_media(input, &output, target, quality, effective_max_bytes)?,
+        "audio" | "video" => convert_media(input, &output, target, quality, effective_max_bytes, false)?,
         "document" => crate::documents::convert_document(input, &output, &ext, target)?,
         "table" => crate::documents::convert_table(input, &output, &ext, target)?,
         _ => return Err("Format not supported".into()),
@@ -552,12 +555,16 @@ fn parse_duration(raw: &str) -> Option<f64> {
     (val.is_finite() && val > 0.0).then_some(val)
 }
 
+/// Ensures width and height are even and >= 2 for yuv420p encoders (no commas to escape).
+const EVEN_SCALE_FILTER: &str = "scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2";
+
 fn build_two_pass_args(
     target: &str,
     input: &Path,
     output: &Path,
     pass_prefix: &Path,
     plan: BitratePlan,
+    is_gif: bool,
 ) -> Result<(Vec<String>, Vec<String>), String> {
     let in_s = input.to_string_lossy().into_owned();
     let out_s = output.to_string_lossy().into_owned();
@@ -566,13 +573,21 @@ fn build_two_pass_args(
 
     let (codec_args, audio_args, mux_args): (Vec<&str>, Vec<String>, Vec<&str>) = match target {
         "mp4" => (
-            vec!["-c:v", "libx264", "-b:v", &vb, "-preset", "medium", "-pix_fmt", "yuv420p"],
-            if plan.audio_kbps > 0 { vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", plan.audio_kbps)] } else { vec!["-an".into()] },
+            if is_gif {
+                vec!["-vf", EVEN_SCALE_FILTER, "-c:v", "libx264", "-b:v", &vb, "-preset", "medium", "-pix_fmt", "yuv420p"]
+            } else {
+                vec!["-c:v", "libx264", "-b:v", &vb, "-preset", "medium", "-pix_fmt", "yuv420p"]
+            },
+            if !is_gif && plan.audio_kbps > 0 { vec!["-c:a".into(), "aac".into(), "-b:a".into(), format!("{}k", plan.audio_kbps)] } else { vec!["-an".into()] },
             vec!["-movflags", "+faststart"],
         ),
         "webm" => (
-            vec!["-c:v", "libvpx-vp9", "-b:v", &vb, "-pix_fmt", "yuv420p"],
-            if plan.audio_kbps > 0 { vec!["-c:a".into(), "libopus".into(), "-b:a".into(), format!("{}k", plan.audio_kbps)] } else { vec!["-an".into()] },
+            if is_gif {
+                vec!["-vf", EVEN_SCALE_FILTER, "-c:v", "libvpx-vp9", "-b:v", &vb, "-pix_fmt", "yuv420p"]
+            } else {
+                vec!["-c:v", "libvpx-vp9", "-b:v", &vb, "-pix_fmt", "yuv420p"]
+            },
+            if !is_gif && plan.audio_kbps > 0 { vec!["-c:a".into(), "libopus".into(), "-b:a".into(), format!("{}k", plan.audio_kbps)] } else { vec!["-an".into()] },
             vec![],
         ),
         _ => return Err("Target format not available for two-pass video".into()),
@@ -590,6 +605,56 @@ fn build_two_pass_args(
     pass2.push(out_s);
 
     Ok((pass1, pass2))
+}
+
+fn build_single_pass_media_args(
+    target: &str,
+    input: &Path,
+    output: &Path,
+    quality: u8,
+    is_gif: bool,
+) -> Result<Vec<String>, String> {
+    // Map quality 1–100 roughly onto sensible encoder values.
+    let crf = (35 - (quality as i32 * 17 / 100)).to_string(); // 100 → 18, 50 → 27
+    let kbps = format!("{}k", 96 + quality as u32 * 224 / 100); // 100 → 320k
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-n".into(),
+        "-i".into(),
+        input.to_string_lossy().into_owned(),
+    ];
+    let tail: Vec<String> = match target {
+        "mp3" => vec!["-vn".into(), "-c:a".into(), "libmp3lame".into(), "-b:a".into(), kbps],
+        "m4a" => vec!["-vn".into(), "-c:a".into(), "aac".into(), "-b:a".into(), kbps],
+        "wav" => vec!["-vn".into(), "-c:a".into(), "pcm_s16le".into()],
+        "flac" => vec!["-vn".into(), "-c:a".into(), "flac".into()],
+        "mp4" if is_gif => vec![
+            "-vf".into(), EVEN_SCALE_FILTER.into(),
+            "-c:v".into(), "libx264".into(),
+            "-crf".into(), crf,
+            "-preset".into(), "medium".into(),
+            "-pix_fmt".into(), "yuv420p".into(),
+            "-an".into(),
+            "-movflags".into(), "+faststart".into(),
+        ],
+        "mp4" => vec!["-c:v".into(), "libx264".into(), "-crf".into(), crf, "-preset".into(), "medium".into(), "-c:a".into(), "aac".into(), "-movflags".into(), "+faststart".into()],
+        "webm" if is_gif => vec![
+            "-vf".into(), EVEN_SCALE_FILTER.into(),
+            "-c:v".into(), "libvpx-vp9".into(),
+            "-crf".into(), crf,
+            "-b:v".into(), "0".into(),
+            "-pix_fmt".into(), "yuv420p".into(),
+            "-an".into(),
+        ],
+        "webm" => vec!["-c:v".into(), "libvpx-vp9".into(), "-crf".into(), crf, "-b:v".into(), "0".into(), "-c:a".into(), "libopus".into()],
+        "gif" => vec!["-vf".into(), "fps=15,scale=480:-1:flags=lanczos".into(), "-loop".into(), "0".into()],
+        _ => return Err("Target format not available for audio/video".into()),
+    };
+    args.extend(tail);
+    args.push(output.to_string_lossy().into_owned());
+    Ok(args)
 }
 
 struct TempDirGuard(PathBuf);
@@ -616,35 +681,21 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn convert_media(input: &Path, output: &Path, target: &str, quality: u8, max_bytes: Option<u64>) -> Result<(), String> {
+fn convert_media(input: &Path, output: &Path, target: &str, quality: u8, max_bytes: Option<u64>, is_gif: bool) -> Result<(), String> {
     let ffmpeg = ffmpeg().ok_or("Audio/video needs ffmpeg")?;
     if let Some(limit) = max_bytes {
-        return convert_media_max_bytes(&ffmpeg, input, output, target, limit);
+        return convert_media_max_bytes(&ffmpeg, input, output, target, limit, is_gif);
     }
+    let args = build_single_pass_media_args(target, input, output, quality, is_gif)?;
     let mut cmd = Command::new(ffmpeg);
-    cmd.arg("-hide_banner").arg("-loglevel").arg("error").arg("-n").arg("-i").arg(input);
-
-    // Map quality 1–100 roughly onto sensible encoder values.
-    let crf = (35 - (quality as i32 * 17 / 100)).to_string(); // 100 → 18, 50 → 27
-    let kbps = format!("{}k", 96 + quality as u32 * 224 / 100); // 100 → 320k
-    match target {
-        "mp3" => cmd.args(["-vn", "-c:a", "libmp3lame", "-b:a", &kbps]),
-        "m4a" => cmd.args(["-vn", "-c:a", "aac", "-b:a", &kbps]),
-        "wav" => cmd.args(["-vn", "-c:a", "pcm_s16le"]),
-        "flac" => cmd.args(["-vn", "-c:a", "flac"]),
-        "mp4" => cmd.args(["-c:v", "libx264", "-crf", &crf, "-preset", "medium", "-c:a", "aac", "-movflags", "+faststart"]),
-        "webm" => cmd.args(["-c:v", "libvpx-vp9", "-crf", &crf, "-b:v", "0", "-c:a", "libopus"]),
-        "gif" => cmd.args(["-vf", "fps=15,scale=480:-1:flags=lanczos", "-loop", "0"]),
-        _ => return Err("Target format not available for audio/video".into()),
-    };
-    cmd.arg(output);
+    cmd.args(args);
     run_ffmpeg(cmd, Some(output))
 }
 
-fn convert_media_max_bytes(ffmpeg: &Path, input: &Path, output: &Path, target: &str, max_bytes: u64) -> Result<(), String> {
+fn convert_media_max_bytes(ffmpeg: &Path, input: &Path, output: &Path, target: &str, max_bytes: u64, is_gif: bool) -> Result<(), String> {
     let ffprobe = find_tool("ffprobe").ok_or("Max file size for audio/video needs ffprobe")?;
     let duration = probe_duration(&ffprobe, input)?;
-    let has_audio = matches!(target, "mp4" | "webm") && probe_has_audio(&ffprobe, input);
+    let has_audio = !is_gif && matches!(target, "mp4" | "webm") && probe_has_audio(&ffprobe, input);
     let plan = compute_bitrates(duration, max_bytes, target, has_audio)?;
 
     match target {
@@ -663,7 +714,7 @@ fn convert_media_max_bytes(ffmpeg: &Path, input: &Path, output: &Path, target: &
         "mp4" | "webm" => {
             let temp = TempDirGuard::create()?;
             let pass_prefix = temp.path().join("pass");
-            let (pass1_args, pass2_args) = build_two_pass_args(target, input, output, &pass_prefix, plan)?;
+            let (pass1_args, pass2_args) = build_two_pass_args(target, input, output, &pass_prefix, plan, is_gif)?;
             let mut pass1 = Command::new(ffmpeg);
             pass1.args(pass1_args);
             run_ffmpeg(pass1, None)?;
@@ -957,7 +1008,7 @@ mod tests {
         let dir = temp.path().to_path_buf();
         let prefix = dir.join("pass");
         let plan = BitratePlan { video_kbps: 800, audio_kbps: 128 };
-        let (p1, p2) = build_two_pass_args("mp4", Path::new("in.mp4"), Path::new("out.mp4"), &prefix, plan).unwrap();
+        let (p1, p2) = build_two_pass_args("mp4", Path::new("in.mp4"), Path::new("out.mp4"), &prefix, plan, false).unwrap();
         assert!(p1.contains(&"-pass".to_string()) && p1.contains(&"1".to_string()));
         assert!(p1.contains(&"800k".to_string()) && p1.contains(&NULL_SINK.to_string()));
         assert!(p1.contains(&"yuv420p".to_string()));
@@ -993,6 +1044,25 @@ mod tests {
         assert!(err.is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gif_video_args_use_yuv420p_even_dims_and_no_audio() {
+        let single_mp4 = build_single_pass_media_args("mp4", Path::new("a.gif"), Path::new("a.mp4"), 85, true).unwrap();
+        assert!(single_mp4.contains(&"yuv420p".to_string()));
+        assert!(single_mp4.contains(&EVEN_SCALE_FILTER.to_string()));
+        assert!(single_mp4.contains(&"-an".to_string()));
+        assert!(single_mp4.contains(&"+faststart".to_string()));
+
+        let single_webm = build_single_pass_media_args("webm", Path::new("a.gif"), Path::new("a.webm"), 85, true).unwrap();
+        assert!(single_webm.contains(&"yuv420p".to_string()));
+        assert!(single_webm.contains(&EVEN_SCALE_FILTER.to_string()));
+        assert!(single_webm.contains(&"-an".to_string()));
+
+        let plan = BitratePlan { video_kbps: 600, audio_kbps: 128 };
+        let (p1, p2) = build_two_pass_args("webm", Path::new("a.gif"), Path::new("a.webm"), Path::new("p"), plan, true).unwrap();
+        assert!(p1.contains(&"yuv420p".to_string()) && p1.contains(&EVEN_SCALE_FILTER.to_string()));
+        assert!(p2.contains(&"yuv420p".to_string()) && p2.contains(&EVEN_SCALE_FILTER.to_string()) && p2.contains(&"-an".to_string()));
     }
 
     #[test]

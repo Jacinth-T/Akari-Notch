@@ -40,6 +40,8 @@ const targets: Record<Exclude<FileKind, "other" | "folder">, string[]> = {
   table: ["xlsx", "csv", "pdf", "json", "html"],
 };
 
+const gifTargets = ["mp4", "webm", "png", "jpg", "webp"];
+
 const sizes = [
   { value: "0", label: "Original" },
   { value: "2048", label: "2048" },
@@ -121,15 +123,24 @@ function FilesPanel() {
       setFfmpeg(p.ffmpeg);
       setResults(null);
       const kind = commonKind(p.files);
-      // Preselect a format none of the files has yet.
-      setTarget(kind ? (targets[kind].find((t) => !p.files.some((f) => sameFormat(f.ext, t))) ?? targets[kind][0]) : null);
+      const droppedAllGif = p.files.length > 0 && p.files.every((f) => f.ext === "gif");
+      if (droppedAllGif) {
+        setTarget(p.ffmpeg ? "mp4" : "png");
+      } else {
+        // Preselect a format none of the files has yet.
+        setTarget(kind ? (targets[kind].find((t) => !p.files.some((f) => sameFormat(f.ext, t))) ?? targets[kind][0]) : null);
+      }
     });
   }, [dropped]);
 
   const hasFolder = files.some((f) => f.kind === "folder");
   const kind = commonKind(files);
-  const options = kind ? targets[kind] : [];
-  const needsFfmpeg = kind === "audio" || kind === "video";
+  const allGif = files.length > 0 && files.every((f) => f.ext === "gif");
+  const hasGif = files.some((f) => f.ext === "gif");
+  const options = allGif ? gifTargets : kind ? targets[kind] : [];
+  const isVideoTarget = target === "mp4" || target === "webm";
+  const needsFfmpeg = kind === "audio" || kind === "video" || (allGif && isVideoTarget);
+  const showFirstFrameNote = hasGif && (target === "png" || target === "jpg" || target === "webp");
   const canMaxSize = supportsMaxSize(target);
   const usingMaxSize = canMaxSize && qualityMode === "maxSize";
   const showQuality = canMaxSize && !usingMaxSize;
@@ -237,44 +248,54 @@ function FilesPanel() {
               <div className="text-caption text-label-3">Folders cannot be converted.</div>
             ) : !kind ? (
               <div className="text-caption text-label-3">Mixed or unknown file types – please one kind at a time (e.g. only images or only documents).</div>
-            ) : needsFfmpeg && !ffmpeg ? (
+            ) : needsFfmpeg && !ffmpeg && !allGif ? (
               <div className="text-caption text-label-3">
                 Audio/video needs ffmpeg: <span className="font-mono text-label-2">winget install Gyan.FFmpeg</span>
               </div>
             ) : (
-              <div className="flex items-center gap-1">
-                <ArrowsLeftRight size={13} weight="bold" className="mr-1 shrink-0 text-label-3" />
-                <div className="flex min-w-0 items-center gap-1">
-                  {options.map((t) => (
-                    <button
-                      key={t}
-                      onClick={() => setTarget(t)}
-                      className={`pressable pressable-fill relative h-6 shrink-0 rounded-full px-2 text-caption font-semibold uppercase ${t === target ? "text-black" : "text-label-2"}`}
-                    >
-                      {t === target && <motion.span layoutId="convert-target" className="absolute inset-0 rounded-full bg-label" transition={springs.snappy} />}
-                      <span className="relative">{t}</span>
-                    </button>
-                  ))}
-                </div>
-                {canMaxSize && (
-                  <div className="ml-auto shrink-0">
-                    <Segmented
-                      id="convert-quality-mode"
-                      size="sm"
-                      value={qualityMode}
-                      onChange={setQualityMode}
-                      options={[
-                        { value: "quality", label: "Quality" },
-                        { value: "maxSize", label: "Max size" },
-                      ]}
-                    />
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-1">
+                  <ArrowsLeftRight size={13} weight="bold" className="mr-1 shrink-0 text-label-3" />
+                  <div className="flex min-w-0 items-center gap-1">
+                    {options.map((t) => (
+                      <button
+                        key={t}
+                        onClick={() => setTarget(t)}
+                        className={`pressable pressable-fill relative h-6 shrink-0 rounded-full px-2 text-caption font-semibold uppercase ${t === target ? "text-black" : "text-label-2"}`}
+                      >
+                        {t === target && <motion.span layoutId="convert-target" className="absolute inset-0 rounded-full bg-label" transition={springs.snappy} />}
+                        <span className="relative">{t}</span>
+                      </button>
+                    ))}
                   </div>
+                  {canMaxSize && (
+                    <div className="ml-auto shrink-0">
+                      <Segmented
+                        id="convert-quality-mode"
+                        size="sm"
+                        value={qualityMode}
+                        onChange={setQualityMode}
+                        options={[
+                          { value: "quality", label: "Quality" },
+                          { value: "maxSize", label: "Max size" },
+                        ]}
+                      />
+                    </div>
+                  )}
+                </div>
+                {allGif && isVideoTarget && !ffmpeg && (
+                  <div className="text-caption text-label-3">
+                    MP4/WebM needs ffmpeg: <span className="font-mono text-label-2">winget install Gyan.FFmpeg</span>
+                  </div>
+                )}
+                {showFirstFrameNote && (
+                  <div className="text-caption text-label-3">First frame only for animated GIFs</div>
                 )}
               </div>
             )}
 
             <div className="flex items-center gap-2.5">
-              {kind === "image" && !usingMaxSize && (
+              {kind === "image" && !(allGif && isVideoTarget) && !usingMaxSize && (
                 <Segmented id="convert-size" size="sm" value={size} onChange={setSize} options={sizes} />
               )}
               {showQuality && (
