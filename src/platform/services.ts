@@ -411,8 +411,13 @@ export interface PrivacyState {
 /** Toggled from the dev panel in the browser. */
 export const mockPrivacy: PrivacyState = { mic: false, camera: false, screen: false };
 
-export function fetchPrivacy(): Promise<PrivacyState> {
-  return isNative ? invoke<PrivacyState>("privacy_state") : Promise.resolve({ ...mockPrivacy });
+export function fetchPrivacy(opts: { micCamera: boolean; screen: boolean } = { micCamera: true, screen: true }): Promise<PrivacyState> {
+  if (isNative) return invoke<PrivacyState>("privacy_state", opts);
+  return Promise.resolve({
+    mic: opts.micCamera && mockPrivacy.mic,
+    camera: opts.micCamera && mockPrivacy.camera,
+    screen: opts.screen && mockPrivacy.screen,
+  });
 }
 
 // ---------- Discord ----------
