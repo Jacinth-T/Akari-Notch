@@ -99,7 +99,6 @@ pub fn run() {
             ai::ai_chat,
             ai::ai_cancel,
             secrets::secret_set,
-            secrets::secret_delete,
             secrets::secret_has,
             trading::trading_fetch,
             usage::usage_fetch,
