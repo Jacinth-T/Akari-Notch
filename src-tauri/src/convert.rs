@@ -27,7 +27,7 @@ const VIDEO_IN: &[&str] = &["mp4", "mov", "mkv", "avi", "webm", "wmv", "m4v"];
 pub struct FileInfo {
     path: String,
     name: String,
-    /// "image" | "audio" | "video" | "document" | "table" | "other"
+    /// "image" | "audio" | "video" | "document" | "table" | "folder" | "other"
     kind: &'static str,
     ext: String,
     size: u64,
@@ -54,7 +54,19 @@ pub fn convert_probe(paths: Vec<String>) -> Probe {
         .into_iter()
         .filter_map(|p| {
             let path = PathBuf::from(&p);
-            let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file())?;
+            let meta = std::fs::metadata(&path).ok()?;
+            if meta.is_dir() {
+                return Some(FileInfo {
+                    name: folder_display_name(&path),
+                    kind: "folder",
+                    ext: String::new(),
+                    size: 0,
+                    path: p,
+                });
+            }
+            if !meta.is_file() {
+                return None;
+            }
             let ext = extension(&path);
             Some(FileInfo {
                 name: path.file_name()?.to_string_lossy().into_owned(),
@@ -66,6 +78,17 @@ pub fn convert_probe(paths: Vec<String>) -> Probe {
         })
         .collect();
     Probe { files, ffmpeg: ffmpeg().is_some() }
+}
+
+/// Display label for a directory; drive roots like `D:\` have no `file_name()`.
+fn folder_display_name(path: &Path) -> String {
+    if let Some(name) = path.file_name() {
+        let s = name.to_string_lossy();
+        if !s.is_empty() {
+            return s.into_owned();
+        }
+    }
+    path.to_string_lossy().into_owned()
 }
 
 /// `quality`: 1–100 (only matters for JPEG and lossy audio/video).
@@ -113,20 +136,81 @@ pub fn copy_files(paths: Vec<String>) -> Result<(), String> {
 pub async fn file_preview(path: String) -> Option<String> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = Path::new(&path);
-        crate::clipboard::is_image_file(p).then(|| crate::clipboard::file_thumbnail(p)).flatten()
+        (p.is_file() && crate::clipboard::is_image_file(p)).then(|| crate::clipboard::file_thumbnail(p)).flatten()
     })
     .await
     .ok()
     .flatten()
 }
 
-/// Shows the file selected in Explorer.
+/// Shows the file selected in Explorer (or opens a drive root directly).
 #[tauri::command]
 pub fn reveal_file(path: String) -> Result<(), String> {
+    if Path::new(&path).parent().is_none() {
+        return open_path(path);
+    }
     Command::new("explorer").arg(format!("/select,{path}")).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Opens a native Windows folder picker dialog (including drive roots).
+#[tauri::command]
+pub async fn pick_folder(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    crate::apps::run_native_dialog(&app, &window, open_folder_dialog).await
+}
+
+fn open_folder_dialog(own_hwnd: Option<isize>) -> Result<Option<String>, String> {
+    use windows::core::HRESULT;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    const ERROR_CANCELLED_HR: HRESULT = HRESULT::from_win32(1223);
+    let com_initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+
+    let chosen: Result<Option<String>, String> = (|| {
+        let dialog: IFileOpenDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| e.to_string())?;
+        unsafe {
+            let mut opts = dialog.GetOptions().map_err(|e| e.to_string())?;
+            opts |= FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM;
+            dialog.SetOptions(opts).map_err(|e| e.to_string())?;
+
+            let owner = own_hwnd.map(|h| HWND(h as *mut _));
+            if let Err(err) = dialog.Show(owner) {
+                if err.code() == ERROR_CANCELLED_HR {
+                    return Ok(None);
+                }
+                return Err(err.to_string());
+            }
+
+            let item = dialog.GetResult().map_err(|e| e.to_string())?;
+            let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).map_err(|e| e.to_string())?;
+            let path_str = pwstr.to_string().map_err(|e| e.to_string());
+            CoTaskMemFree(Some(pwstr.0.cast()));
+            Ok(Some(path_str?))
+        }
+    })();
+
+    if com_initialized {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+
+    chosen
+}
+
 fn convert_one(input: &Path, target: &str, quality: u8, max_size: Option<u32>) -> Result<PathBuf, String> {
+    if input.is_dir() {
+        return Err("Folders cannot be converted".into());
+    }
     let ext = extension(input);
     if ext == target || (ext == "jpeg" && target == "jpg") || (ext == "htm" && target == "html") || (ext == "markdown" && target == "md") {
         return Err("Already in this format".into());
@@ -311,4 +395,35 @@ fn free_path(input: &Path, ext: &str) -> PathBuf {
 #[doc(hidden)]
 pub fn convert_for_test(input: &str, target: &str) -> Result<String, String> {
     convert_one(Path::new(input), target, 85, None).map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_display_name_handles_regular_and_drive_roots() {
+        assert_eq!(folder_display_name(Path::new(r"D:\")), r"D:\");
+        assert_eq!(folder_display_name(Path::new(r"D:/")), r"D:/");
+        assert_eq!(folder_display_name(Path::new(r"C:\Users\Demo\Projects")), "Projects");
+        assert_eq!(folder_display_name(Path::new(r"C:\Users\Demo\Projects\")), "Projects");
+    }
+
+    #[test]
+    fn probe_includes_directories_and_convert_rejects_them() {
+        let dir = std::env::temp_dir().join(format!("notch_test_folder_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let probed = convert_probe(vec![dir.to_string_lossy().into_owned()]);
+        assert_eq!(probed.files.len(), 1);
+        assert_eq!(probed.files[0].kind, "folder");
+        assert_eq!(probed.files[0].size, 0);
+        assert_eq!(probed.files[0].ext, "");
+
+        let err = convert_one(&dir, "png", 85, None).unwrap_err();
+        assert!(err.to_lowercase().contains("folder"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

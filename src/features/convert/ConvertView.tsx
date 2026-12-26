@@ -8,6 +8,7 @@ import {
   FileText,
   FileVideo,
   Table,
+  Folder,
   FolderOpen,
   ImageSquare,
   Sparkle,
@@ -25,13 +26,13 @@ import { Button, Segmented, Slider } from "../../ui/controls";
 import { UnitsPanel } from "./units";
 import { HeaderActions } from "../../notch/header";
 
-const kindIcon: Record<FileKind, Icon> = { image: ImageSquare, audio: FileAudio, video: FileVideo, document: FileText, table: Table, other: File };
+const kindIcon: Record<FileKind, Icon> = { image: ImageSquare, audio: FileAudio, video: FileVideo, document: FileText, table: Table, folder: Folder, other: File };
 
 /**
  * Target formats per file type. Video → MP3 extracts the audio. DDS = game texture
  * (BC3 with mipmaps). Documents: PDF input only gives the text; PDF output prints via Edge.
  */
-const targets: Record<Exclude<FileKind, "other">, string[]> = {
+const targets: Record<Exclude<FileKind, "other" | "folder">, string[]> = {
   image: ["png", "jpg", "webp", "ico", "bmp", "dds"],
   audio: ["mp3", "m4a", "wav", "flac"],
   video: ["mp4", "webm", "gif", "mp3"],
@@ -111,6 +112,7 @@ function FilesPanel() {
     });
   }, [dropped]);
 
+  const hasFolder = files.some((f) => f.kind === "folder");
   const kind = commonKind(files);
   const options = kind ? targets[kind] : [];
   const needsFfmpeg = kind === "audio" || kind === "video";
@@ -163,7 +165,7 @@ function FilesPanel() {
               <I size={15} weight="duotone" className={`shrink-0 ${skipped ? "text-label-4" : "text-label-2"}`} />
               <span className={`min-w-0 flex-1 truncate text-footnote transition-colors duration-150 ${skipped ? "text-label-3" : "text-label"}`}>{f.name}</span>
               {skipped && <span className="text-caption text-label-4">{`already ${target?.toUpperCase() ?? ""}`}</span>}
-              <span className="tabular text-caption text-label-3">{formatBytes(f.size)}</span>
+              {f.kind !== "folder" && <span className="tabular text-caption text-label-3">{formatBytes(f.size)}</span>}
               <span className="flex w-4 justify-center">
                 {busy && !r && !skipped && (
                   <motion.span className="flex text-label-3" animate={{ rotate: 360 }} transition={spin}>
@@ -204,7 +206,9 @@ function FilesPanel() {
           </motion.div>
         ) : (
           <motion.div key="options" className="flex flex-col gap-2" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: content.enter }} exit={{ opacity: 0, transition: content.exit }}>
-            {!kind ? (
+            {hasFolder ? (
+              <div className="text-caption text-label-3">Folders cannot be converted.</div>
+            ) : !kind ? (
               <div className="text-caption text-label-3">Mixed or unknown file types – please one kind at a time (e.g. only images or only documents).</div>
             ) : needsFfmpeg && !ffmpeg ? (
               <div className="text-caption text-label-3">
@@ -271,9 +275,9 @@ function sameFormat(ext: string, target: string): boolean {
   return norm(ext) === norm(target);
 }
 
-function commonKind(files: DroppedFile[]): Exclude<FileKind, "other"> | null {
+function commonKind(files: DroppedFile[]): Exclude<FileKind, "other" | "folder"> | null {
   const kinds = new Set(files.map((f) => f.kind));
   if (kinds.size !== 1) return null;
   const k = [...kinds][0];
-  return k === "other" ? null : k;
+  return k === "other" || k === "folder" ? null : k;
 }

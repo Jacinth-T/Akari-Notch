@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowSquareOut, Check, ClipboardText, Copy, File, FileAudio, FileText, FileVideo, FolderOpen, ImageSquare, Table, Trash, Tray, X, type Icon } from "@phosphor-icons/react";
+import { ArrowSquareOut, Check, ClipboardText, Copy, File, FileAudio, FileText, FileVideo, Folder, FolderOpen, FolderPlus, ImageSquare, Table, Trash, Tray, X, type Icon } from "@phosphor-icons/react";
 import { fade, springs } from "../../design/motion";
 import { createStore } from "../../lib/store";
 import { formatBytes } from "../../lib/format";
 import { drop, pasteFiles, takeDropped, usePasteFiles } from "../../platform/drop";
 import { HeaderActions, HeaderButton } from "../../notch/header";
-import { copyFiles, filePreview, openFile, probeFiles, revealFile, type DroppedFile, type FileKind } from "../../platform/services";
+import { copyFiles, filePreview, openFile, pickFolder, probeFiles, revealFile, type DroppedFile, type FileKind } from "../../platform/services";
 
 /*
  * Shelf: put files on the notch and later open them with one click,
@@ -23,7 +23,24 @@ interface ShelfItem extends DroppedFile {
 const shelf = createStore<ShelfItem[]>([], { persist: "shelf" });
 const MAX_ITEMS = 30;
 
-const kindIcon: Record<FileKind, Icon> = { image: ImageSquare, audio: FileAudio, video: FileVideo, document: FileText, table: Table, other: File };
+const kindIcon: Record<FileKind, Icon> = { image: ImageSquare, audio: FileAudio, video: FileVideo, document: FileText, table: Table, folder: Folder, other: File };
+
+function mergeShelfItems(existing: ShelfItem[], fresh: DroppedFile[], now: number): ShelfItem[] {
+  const seen = new Set(existing.map((x) => x.path));
+  const added: ShelfItem[] = [];
+  for (const f of fresh) {
+    if (seen.has(f.path)) continue;
+    seen.add(f.path);
+    added.push({ ...f, addedAt: now });
+  }
+  const combined = [...added, ...existing];
+  let fileCount = 0;
+  return combined.filter((item) => {
+    if (item.kind === "folder") return true;
+    fileCount++;
+    return fileCount <= MAX_ITEMS;
+  });
+}
 
 export function ShelfView() {
   const items = shelf.use();
@@ -32,16 +49,24 @@ export function ShelfView() {
   const [nothing, setNothing] = useState(false);
   usePasteFiles(() => flash(setNothing));
 
+  const addPaths = (paths: string[]) => {
+    if (!paths.length) return;
+    void probeFiles(paths).then(({ files }) => {
+      if (!files.length) return;
+      const now = Date.now();
+      shelf.set((list) => mergeShelfItems(list, files, now));
+    });
+  };
+
+  const addFolder = async () => {
+    const folder = await pickFolder().catch(() => null);
+    if (folder) addPaths([folder]);
+  };
+
   useEffect(() => {
     const paths = takeDropped();
     if (!paths?.length) return;
-    void probeFiles(paths).then(({ files }) => {
-      const now = Date.now();
-      shelf.set((list) => {
-        const fresh = files.filter((f) => !list.some((x) => x.path === f.path)).map((f) => ({ ...f, addedAt: now }));
-        return [...fresh, ...list].slice(0, MAX_ITEMS);
-      });
-    });
+    addPaths(paths);
   }, [dropped]);
 
   const copyAll = async (paths: string[], key: string) => {
@@ -62,18 +87,29 @@ export function ShelfView() {
         >
           <Tray size={22} weight="bold" className={dragging ? "text-label" : "text-label-3"} />
           <span className="font-heading text-body text-label-2">{dragging ? "Release to drop" : "Drag files here"}</span>
-          <PasteHint nothing={nothing} />
+          <div className="flex items-center gap-3">
+            <PasteHint nothing={nothing} />
+            <button onClick={() => void addFolder()} className="pressable flex items-center gap-1 text-caption text-label-3 hover:text-label-2">
+              <FolderPlus size={12} weight="bold" />
+              Add folder
+            </button>
+          </div>
         </motion.div>
       </div>
     );
   }
 
+  const hasFolder = items.some((i) => i.kind === "folder");
+
   return (
     <div className="relative flex h-full flex-col px-4 pt-1 pb-2">
       <HeaderActions>
         <span className="tabular mr-1 text-caption text-label-3">
-          {items.length} {items.length === 1 ? "file" : "files"}
+          {items.length} {hasFolder ? (items.length === 1 ? "item" : "items") : items.length === 1 ? "file" : "files"}
         </span>
+        <HeaderButton label="Add folder" onClick={() => void addFolder()}>
+          <FolderPlus size={14} weight="bold" />
+        </HeaderButton>
         <HeaderButton label={copied === "all" ? "Copied" : "Copy all"} onClick={() => void copyAll(items.map((i) => i.path), "all")}>
           {copied === "all" ? <Check size={14} weight="bold" /> : <Copy size={14} weight="bold" />}
         </HeaderButton>
@@ -124,6 +160,7 @@ export function ShelfView() {
 
 function Card({ item, copied, onCopy }: { item: ShelfItem; copied: boolean; onCopy: () => void }) {
   const [preview, setPreview] = useState<string | null>(null);
+  const isFolder = item.kind === "folder";
   const I = kindIcon[item.kind];
   useEffect(() => {
     if (item.kind === "image") void filePreview(item.path).then(setPreview);
@@ -144,9 +181,9 @@ function Card({ item, copied, onCopy }: { item: ShelfItem; copied: boolean; onCo
       </button>
       <div className="px-2 pt-1.5 pb-1">
         <p className="truncate text-caption font-medium text-label" title={item.name}>{item.name}</p>
-        <div className="flex items-center justify-between">
-          <span className="tabular text-caption text-label-3">{formatBytes(item.size, 0)}</span>
-          <span className="flex opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+        <div className="flex h-5 items-center justify-between">
+          {!isFolder && <span className="tabular text-caption text-label-3">{formatBytes(item.size, 0)}</span>}
+          <span className="ml-auto flex opacity-0 transition-opacity duration-150 group-hover:opacity-100">
             <IconBtn label="Show in Explorer" icon={FolderOpen} onClick={() => revealFile(item.path)} />
             <IconBtn label={copied ? "Copied" : "Copy"} icon={copied ? Check : Copy} onClick={onCopy} />
             <IconBtn label="Open" icon={ArrowSquareOut} onClick={() => void openFile(item.path)} />

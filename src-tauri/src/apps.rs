@@ -689,7 +689,7 @@ pub async fn pick_app_file(
 }
 
 /// Runs a modal native dialog on a blocking thread while keeping the notch behind it and restoring focus afterwards.
-async fn run_native_dialog<T, F>(
+pub(crate) async fn run_native_dialog<T, F>(
     app: &AppHandle,
     window: &WebviewWindow,
     f: F,
