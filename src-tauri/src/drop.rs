@@ -32,9 +32,8 @@ pub fn install(window: &WebviewWindow) {
                 return Ok(());
             }
             let paths = paths(&args);
-            if !paths.is_empty() {
-                let _ = target.emit("notch://drop", paths);
-            }
+            // Always reply (even empty) so the frontend releases its drag hold.
+            let _ = target.emit("notch://drop", paths);
             Ok(())
         }));
         let mut token = Default::default();

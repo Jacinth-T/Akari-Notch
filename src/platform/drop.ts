@@ -31,6 +31,7 @@ export async function pasteFiles(): Promise<boolean> {
     ? await invoke<string[]>("clipboard_paste_files").catch(() => [])
     : [`C:\\Users\\Demo\\Pictures\\Notch\\Pasted ${new Date().toLocaleTimeString(LOCALE).replaceAll(":", "-")}.png`];
   if (paths.length === 0) return false;
+  clearDropWait();
   drop.set({ dragging: false, dropped: paths });
   return true;
 }
@@ -52,26 +53,45 @@ export function usePasteFiles(onEmpty?: () => void) {
 /** WebView2 bridge (app only). */
 const webview = (window as { chrome?: { webview?: { postMessageWithAdditionalObjects(msg: string, objects: unknown[]): void } } }).chrome?.webview;
 
+/** Max time to wait for Rust's "notch://drop" reply before releasing the drag hold. */
+const DROP_TIMEOUT_MS = 2_000;
+
 let started = false;
+let awaitingDrop = false;
+let dropTimer: number | undefined;
+
+function clearDropWait() {
+  awaitingDrop = false;
+  if (dropTimer !== undefined) {
+    window.clearTimeout(dropTimer);
+    dropTimer = undefined;
+  }
+}
 
 export function startDropListener() {
   if (started) return;
   started = true;
 
-  if (isNative) void listen<string[]>("notch://drop", ({ payload }) => drop.set({ dragging: false, dropped: payload }));
+  if (isNative) {
+    void listen<string[]>("notch://drop", ({ payload }) => {
+      clearDropWait();
+      drop.set({ dragging: false, dropped: payload.length > 0 ? payload : null });
+    });
+  }
 
   // HTML5 drag. Only files count, not selected text.
   let depth = 0;
   const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files");
   window.addEventListener("dragenter", (e) => {
     if (!hasFiles(e)) return;
+    clearDropWait();
     depth++;
     drop.set((s) => ({ ...s, dragging: true }));
   });
   window.addEventListener("dragleave", (e) => {
     if (!hasFiles(e)) return;
     depth = Math.max(0, depth - 1);
-    if (depth === 0) drop.set((s) => ({ ...s, dragging: false }));
+    if (depth === 0 && !awaitingDrop) drop.set((s) => ({ ...s, dragging: false }));
   });
   window.addEventListener("dragover", (e) => hasFiles(e) && e.preventDefault());
   window.addEventListener("drop", (e) => {
@@ -80,11 +100,26 @@ export function startDropListener() {
     depth = 0;
     const files = [...(e.dataTransfer?.files ?? [])];
     if (webview) {
-      // Paths come back asynchronously as "notch://drop".
-      drop.set((s) => ({ ...s, dragging: false }));
-      webview.postMessageWithAdditionalObjects("notch-drop", files);
+      if (files.length === 0) {
+        clearDropWait();
+        drop.set((s) => ({ ...s, dragging: false }));
+        return;
+      }
+      // Keep dragging:true so useQuickDrop holds the notch open until "notch://drop" returns paths.
+      clearDropWait();
+      awaitingDrop = true;
+      dropTimer = window.setTimeout(() => {
+        clearDropWait();
+        drop.set((s) => ({ ...s, dragging: false }));
+      }, DROP_TIMEOUT_MS);
+      try {
+        webview.postMessageWithAdditionalObjects("notch-drop", files);
+      } catch {
+        clearDropWait();
+        drop.set((s) => ({ ...s, dragging: false }));
+      }
       return;
     }
-    drop.set({ dragging: false, dropped: files.map((f) => `C:\\Users\\Demo\\Downloads\\${f.name}`) });
+    drop.set({ dragging: false, dropped: files.length > 0 ? files.map((f) => `C:\\Users\\Demo\\Downloads\\${f.name}`) : null });
   });
 }
