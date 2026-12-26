@@ -47,21 +47,9 @@
       "icons/128x128.png",
       "icons/icon.ico"
     ],
-    "createUpdaterArtifacts": false,
     "windows": {
       "nsis": {
         "installMode": "currentUser"
-      }
-    }
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5QzRCNzVEMzJFQ0JBRkIKUldUN3V1d3lYYmZFV2JWb3RoYTcwTXdjZ1RveW9hRm1CNzNZbWNTc25xcWRJV01zZUNSbWhxdUMK",
-      "endpoints": [
-        "https://github.com/Linux5Real/L4-Windows-NotchBar/releases/latest/download/latest.json"
-      ],
-      "windows": {
-        "installMode": "passive"
       }
     }
   }
