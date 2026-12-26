@@ -20,7 +20,8 @@ import { update } from "../lib/update";
 import { findTab, settingsTab, tabs, type NotchTab } from "./tabs";
 import { holdOpen, pinned, togglePin, useNotchState, type NotchStatus } from "./useNotchState";
 import { timer } from "../features/timer/store";
-import { useFullscreen } from "../features/system/gaming";
+import { useFullscreen, useGamingLive } from "../features/system/gaming";
+import { useDiscordCall } from "../features/discord/store";
 import { checkFreshness, requestAppsFocus } from "../features/apps/store";
 
 /** If the notch was closed at most this long, it reopens on the last used tool. */
@@ -46,6 +47,8 @@ export function Notch() {
   const suppressAppsFocusRef = useRef(false);
   const np = useNowPlaying();
   const live = useLiveActivity();
+  const gaming = useGamingLive();
+  const call = useDiscordCall();
   const isFullscreen = useFullscreen();
   // Slim in full screen overrides the closed style unless gaming mode's stats bar is active (gaming wins).
   const slimInFullscreen = displaySettings.visibility === "slim-fullscreen" && isFullscreen && live.id !== "system";
@@ -62,18 +65,24 @@ export function Notch() {
   const closedAt = useRef(0);
   // A target tool from the tray (settings entry) takes priority over the live activity.
   const trayTab = useRef<string | null>(null);
+  // Dragging files over the notch keeps quick-drop navigation intact during a call.
+  const skipCallNav = useRef(false);
   useLayoutEffect(() => {
     if (status === "open" && prevStatus.current !== "open") {
       const resumed = Date.now() - closedAt.current < RESUME_MS;
+      // While in a call (with Discord enabled), ignore RESUME_MS: gaming > finished timer > playing media > Discord.
+      const callTarget = skipCallNav.current ? null : callOpenTab(!!call, gaming, timerDone, !!np?.isPlaying, visible);
       if (trayTab.current) navigate(trayTab.current);
+      else if (callTarget) navigate(callTarget);
       else if (!resumed && live.id && visible.some((t) => t.id === live.id)) navigate(live.id);
       trayTab.current = null;
+      skipCallNav.current = false;
     }
     if (status !== "open" && prevStatus.current === "open") closedAt.current = Date.now();
     prevStatus.current = status;
   });
 
-  useQuickDrop(status, open, dismiss);
+  useQuickDrop(status, open, dismiss, skipCallNav);
 
   const override = sizeOverride.use();
   const size = override?.tabId === tab.id ? override : tab.size;
@@ -82,7 +91,7 @@ export function Notch() {
   // The idle line never passes through the small notch: line → slightly bigger line on
   // hover → open, and straight back to the line on close.
   const lineIdle = idleLine && !alert;
-  const showClock = status !== "open" && !line && !lineIdle && shownLive === null;
+  const showClock = status !== "open" && !line && !lineIdle && (shownLive === null || shownLive === "discord");
   const shape =
     line || (lineIdle && status === "closed")
       ? geometry.line
@@ -497,12 +506,21 @@ function useTransitionFor(status: NotchStatus, shape: NotchGeometry): Transition
   return stable.current;
 }
 
+/** Tab to open while in a Discord call (ignores RESUME_MS); null keeps normal open logic. */
+function callOpenTab(inCall: boolean, gaming: boolean, timerDone: boolean, musicPlaying: boolean, visible: NotchTab[]): string | null {
+  if (!inCall || !visible.some((t) => t.id === "discord")) return null;
+  if (gaming && visible.some((t) => t.id === "system")) return "system";
+  if (timerDone && visible.some((t) => t.id === "timer")) return "timer";
+  if (musicPlaying && visible.some((t) => t.id === "media")) return "media";
+  return "discord";
+}
+
 /**
  * Quick drop: drag files over the notch and it opens on Shelf or Converter
  * (whichever was used last).
  * A cancelled drag closes it again if it only opened for that.
  */
-function useQuickDrop(status: NotchStatus, open: () => void, dismiss: () => void) {
+function useQuickDrop(status: NotchStatus, open: () => void, dismiss: () => void, skipCallNav: RefObject<boolean>) {
   const openedByDrag = useRef(false);
   // Drops land in the last used file tool (Shelf or Converter).
   const fileTool = useRef<"shelf" | "convert">("convert");
@@ -527,6 +545,7 @@ function useQuickDrop(status: NotchStatus, open: () => void, dismiss: () => void
           holdOpen(true);
           if (statusRef.current !== "open") {
             openedByDrag.current = true;
+            skipCallNav.current = true;
             open();
           }
           const current = nav.get().tabId;
@@ -535,11 +554,12 @@ function useQuickDrop(status: NotchStatus, open: () => void, dismiss: () => void
           // Drag over: dropped → stay open, cancelled → close again.
           holding.current = false;
           holdOpen(false);
+          skipCallNav.current = false;
           if (!dropped && openedByDrag.current) dismiss();
           openedByDrag.current = false;
         }
       }),
-    [open, dismiss],
+    [open, dismiss, skipCallNav],
   );
 }
 
