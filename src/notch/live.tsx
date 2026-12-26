@@ -12,8 +12,8 @@ import { LiveSpread, ShapeWidth } from "./liveEdges";
 
 /**
  * Which live activity the closed notch shows. Exactly one, by priority:
- * gaming mode (turned on deliberately) before time-critical (timer, call) before
- * background (music). Add new activities here. The ID is also the tool that opens.
+ * gaming mode (turned on deliberately) before timer, music, and call.
+ * Add new activities here. Opening while in a call has its own rule in Notch.tsx.
  */
 export function useLiveActivity(): { id: string | null } {
   const gaming = useGamingLive();
@@ -22,8 +22,8 @@ export function useLiveActivity(): { id: string | null } {
   const np = useNowPlaying();
   if (gaming) return { id: "system" };
   if (timerLive) return { id: "timer" };
-  if (call) return { id: "discord" };
   if (np?.isPlaying) return { id: "media" };
+  if (call) return { id: "discord" };
   return { id: null };
 }
 
