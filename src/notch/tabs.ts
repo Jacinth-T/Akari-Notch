@@ -69,7 +69,7 @@ export const tabs: NotchTab[] = [
   { id: "trading", label: "Portfolio", icon: DepotIcon, size: { w: 560, h: 380 }, View: TradingView },
   { id: "usage", label: "AI Usage", icon: Gauge, size: { w: 600, h: 320 }, View: UsageView },
   { id: "weather", label: "Weather", icon: CloudSun, size: { w: 520, h: 250 }, View: WeatherView },
-  { id: "system", label: "Hardware", icon: Cpu, size: { w: 600, h: 508 }, View: SystemView },
+  { id: "system", label: "Hardware", icon: Cpu, size: { w: 600, h: 394 }, View: SystemView },
   { id: "discord", label: "Discord", icon: DiscordLogo, size: { w: 520, h: 210 }, View: DiscordView },
   { id: "vault", label: "Vault", icon: Vault, size: { w: 560, h: 324 }, View: VaultView },
   { id: "apps", label: "Apps", icon: AppWindow, size: { w: 520, h: 380 }, View: AppsView },

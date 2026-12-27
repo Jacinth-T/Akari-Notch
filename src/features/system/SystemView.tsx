@@ -10,7 +10,7 @@ import {
   type SpeedTestPhase,
   type SystemAppsSnapshot,
 } from "../../platform/services";
-import { Button, Skeleton } from "../../ui/controls";
+import { Skeleton } from "../../ui/controls";
 import { GpuIcon, RamIcon } from "../../ui/icons";
 import { system, useSystemShown } from "./store";
 
@@ -44,10 +44,10 @@ const INITIAL_SPEED: SpeedState = {
   error: null,
 };
 
-const METRIC_LABEL: Record<MemoryMetric, string> = {
-  privateWorkingSet: "Private working set",
-  workingSet: "Working set",
-  mixed: "Private WS (mixed)",
+const METRIC_INFO: Record<MemoryMetric, { label: string; tip: string }> = {
+  privateWorkingSet: { label: "Private WS", tip: "Private working set (exclusive physical RAM per process)" },
+  workingSet: { label: "Working set", tip: "Working set (fallback; private working set unavailable)" },
+  mixed: { label: "Mixed WS", tip: "Private working set with working set fallback for some processes" },
 };
 
 /*
@@ -58,17 +58,15 @@ const METRIC_LABEL: Record<MemoryMetric, string> = {
  *   │ GPU                  31 %  │ Ping                14 ms  │
  *   │ RTX 4070 Ti · 2.9 / 12 GB  │ 1.1.1.1                    │
  *   └────────────────────────────┴────────────────────────────┘
- *   TOP APPS                              Private working set
- *   ┌─────────────────────────────────────────────────────────┐
- *   │ [i] Google Chrome                        18 proc  2.4 GB│
- *   │ ... (5 rows, refreshed every 3 s while open)            │
- *   └─────────────────────────────────────────────────────────┘
- *   SPEED TEST                           speed.cloudflare.com
- *   ┌─────────────────────────────────────────────────────────┐
- *   │ ↓ Download  280 Mbps | ↑ Upload  54.2 Mbps   [Run test] │
- *   │ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━                          │
- *   │ On demand · cap 50 MB down / 25 MB up, 10 s each        │
- *   └─────────────────────────────────────────────────────────┘
+ *   TOP APPS             Private WS   SPEED TEST      Cloudflare
+ *   ┌──────────────────────────────┐  ┌────────────────────────┐
+ *   │ [i] Google Chrome     2.4 GB │  │ ↓ Download    280 Mbps │
+ *   │ [i] Visual Studio ... 1.3 GB │  │ ────────────────────── │
+ *   │ [i] Discord           640 MB │  │ ↑ Upload     54.2 Mbps │
+ *   │ [i] Spotify           410 MB │  │ ━━━━━━━━━━━━━━━━       │
+ *   │ [i] Steam             320 MB │  │ 50/25 MB · 10 s max    │
+ *   └──────────────────────────────┘  │ [      Run test      ] │
+ *                                     └────────────────────────┘
  */
 export function SystemView() {
   useSystemShown({ ping: true });
@@ -162,11 +160,13 @@ export function SystemView() {
 
   const gb = (b: number) => (b / 1024 ** 3).toLocaleString(LOCALE, { maximumFractionDigits: 1 });
   const mem = s && s.memTotal > 0 ? (s.memUsed / s.memTotal) * 100 : 0;
+  const metric = METRIC_INFO[appsSnap?.metric ?? "privateWorkingSet"];
+  const status = speedStatus(speed);
 
   return (
     <div className="flex h-full flex-col gap-2.5 px-4 pt-1 pb-2">
       <motion.div
-        className="grid grid-cols-2 overflow-hidden rounded-[14px] bg-fill-1"
+        className="grid shrink-0 grid-cols-2 overflow-hidden rounded-[14px] bg-fill-1"
         initial={{ opacity: 0, transform: "translateY(4px)" }}
         animate={{ opacity: 1, transform: "translateY(0px)" }}
         transition={content.enter}
@@ -208,90 +208,107 @@ export function SystemView() {
         />
       </motion.div>
 
-      <motion.section
-        initial={{ opacity: 0, transform: "translateY(4px)" }}
-        animate={{ opacity: 1, transform: "translateY(0px)" }}
-        transition={{ ...content.enter, delay: 0.04 }}
-      >
-        <div className="mb-1 flex items-center justify-between px-1">
-          <h3 className="font-heading text-caption font-medium tracking-wide text-label-3 uppercase">Top apps</h3>
-          <span className="text-caption text-label-3">{appsSnap ? METRIC_LABEL[appsSnap.metric] : "Private working set"}</span>
-        </div>
-        <div className="divide-y divide-separator overflow-hidden rounded-[14px] bg-fill-1">
-          {!appsSnap && !appsError &&
-            Array.from({ length: 5 }, (_, i) => (
-              <div key={i} className="flex h-[30px] items-center gap-2 px-3">
-                <Skeleton className="size-4 shrink-0 rounded-[3px]" />
-                <Skeleton className="h-3 flex-1 rounded-[4px]" />
-                <Skeleton className="h-3 w-14 shrink-0 rounded-[4px]" />
+      <div className="flex items-stretch gap-2.5">
+        <motion.section
+          className="flex w-[360px] shrink-0 flex-col"
+          initial={{ opacity: 0, transform: "translateY(4px)" }}
+          animate={{ opacity: 1, transform: "translateY(0px)" }}
+          transition={{ ...content.enter, delay: 0.04 }}
+        >
+          <div className="mb-1 flex h-4 items-center justify-between gap-2 px-1">
+            <h3 className="font-heading text-caption font-medium tracking-wide text-label-3 uppercase">Top apps</h3>
+            <span className="truncate text-caption text-label-3" title={metric.tip}>
+              {metric.label}
+            </span>
+          </div>
+          <div className="h-[180px] divide-y divide-separator overflow-hidden rounded-[14px] bg-fill-1">
+            {!appsSnap && !appsError &&
+              Array.from({ length: 5 }, (_, i) => (
+                <div key={i} className="flex h-[36px] items-center gap-2 px-3">
+                  <Skeleton className="size-4 shrink-0 rounded-[3px]" />
+                  <Skeleton className="h-3 flex-1 rounded-[4px]" />
+                  <Skeleton className="h-3 w-14 shrink-0 rounded-[4px]" />
+                </div>
+              ))}
+            {!appsSnap && appsError && (
+              <div className="flex h-full items-center justify-center px-3 text-center text-caption text-red" title={appsError}>
+                <span className="line-clamp-3 break-words">{appsError}</span>
               </div>
-            ))}
-          {!appsSnap && appsError && (
-            <div className="flex h-[150px] items-center justify-center px-3 text-center text-caption text-red">{appsError}</div>
-          )}
-          {appsSnap && appsSnap.apps.length === 0 && (
-            <div className="flex h-[150px] items-center justify-center px-3 text-caption text-label-3">No readable processes</div>
-          )}
-          {appsSnap &&
-            appsSnap.apps.map((app) => (
-              <div key={app.id} className="flex h-[30px] items-center gap-2 px-3">
-                {app.icon ? (
-                  <img src={app.icon} alt="" draggable={false} className="size-4 shrink-0 rounded-[3px] object-contain" />
-                ) : (
-                  <span className="flex size-4 shrink-0 items-center justify-center rounded-[3px] bg-fill-2 text-label-3">
-                    <AppWindow size={11} weight="bold" />
-                  </span>
-                )}
-                <span className="min-w-0 flex-1 truncate text-footnote text-label" title={`${app.name} (${app.id})`}>
-                  {app.name}
-                </span>
-                {app.processes > 1 && <span className="tabular shrink-0 text-caption text-label-3">{app.processes} proc</span>}
-                <span className="tabular w-[68px] shrink-0 text-right text-footnote font-medium text-label-2">{formatBytes(app.bytes, 1)}</span>
-              </div>
-            ))}
-        </div>
-      </motion.section>
+            )}
+            {appsSnap && appsSnap.apps.length === 0 && (
+              <div className="flex h-full items-center justify-center px-3 text-caption text-label-3">No readable processes</div>
+            )}
+            {appsSnap &&
+              appsSnap.apps.map((app) => (
+                <div
+                  key={app.id}
+                  className="flex h-[36px] items-center gap-2 px-3"
+                  title={`${app.name} (${app.id})${app.processes > 1 ? ` · ${app.processes} processes` : ""}`}
+                >
+                  {app.icon ? (
+                    <img src={app.icon} alt="" draggable={false} className="size-4 shrink-0 rounded-[3px] object-contain" />
+                  ) : (
+                    <span className="flex size-4 shrink-0 items-center justify-center rounded-[3px] bg-fill-2 text-label-3">
+                      <AppWindow size={11} weight="bold" />
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-footnote text-label">{app.name}</span>
+                  <span className="tabular w-[64px] shrink-0 text-right text-footnote font-medium text-label-2">{formatBytes(app.bytes, 1)}</span>
+                </div>
+              ))}
+          </div>
+        </motion.section>
 
-      <motion.section
-        initial={{ opacity: 0, transform: "translateY(4px)" }}
-        animate={{ opacity: 1, transform: "translateY(0px)" }}
-        transition={{ ...content.enter, delay: 0.08 }}
-      >
-        <div className="mb-1 flex items-center justify-between px-1">
-          <h3 className="font-heading text-caption font-medium tracking-wide text-label-3 uppercase">Speed test</h3>
-          <span className="text-caption text-label-3">speed.cloudflare.com</span>
-        </div>
-        <div className="flex flex-col gap-2 rounded-[14px] bg-fill-1 px-3 py-2.5">
-          <div className="flex items-center gap-3">
-            <SpeedStat icon={ArrowDown} label="Download" value={speed.downloadMbps} active={speed.phase === "download"} />
-            <span aria-hidden className="h-7 w-px shrink-0 bg-separator" />
-            <SpeedStat icon={ArrowUp} label="Upload" value={speed.uploadMbps} active={speed.phase === "upload"} />
-            <Button primary={!running} icon={running ? Stop : Play} onClick={running ? cancelTest : startTest}>
-              {running ? "Cancel" : "Run test"}
-            </Button>
+        <motion.section
+          className="flex min-w-0 flex-1 flex-col"
+          initial={{ opacity: 0, transform: "translateY(4px)" }}
+          animate={{ opacity: 1, transform: "translateY(0px)" }}
+          transition={{ ...content.enter, delay: 0.08 }}
+        >
+          <div className="mb-1 flex h-4 items-center justify-between gap-2 px-1">
+            <h3 className="font-heading text-caption font-medium tracking-wide text-label-3 uppercase">Speed test</h3>
+            <span className="truncate text-caption text-label-3" title="Endpoint: https://speed.cloudflare.com/__down and /__up">
+              Cloudflare
+            </span>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <div className="relative h-1 w-full overflow-hidden rounded-full bg-fill-2">
-              <motion.div
-                className={`absolute inset-0 origin-left rounded-full ${
-                  speed.phase === "done" ? "bg-green" : speed.phase === "error" ? "bg-red" : "bg-label"
+          <div className="flex h-[180px] flex-col overflow-hidden rounded-[14px] bg-fill-1 px-3 py-2.5">
+            <div className="flex flex-col gap-1.5">
+              <SpeedStat icon={ArrowDown} label="Download" value={speed.downloadMbps} active={speed.phase === "download"} />
+              <span aria-hidden className="h-px w-full bg-separator" />
+              <SpeedStat icon={ArrowUp} label="Upload" value={speed.uploadMbps} active={speed.phase === "upload"} />
+            </div>
+            <div className="mt-3.5 flex flex-col gap-1">
+              <div className="relative h-1 w-full overflow-hidden rounded-full bg-fill-2">
+                <motion.div
+                  className={`absolute inset-0 origin-left rounded-full ${
+                    speed.phase === "done" ? "bg-green" : speed.phase === "error" ? "bg-red" : "bg-label"
+                  }`}
+                  initial={false}
+                  animate={{ transform: `scaleX(${speed.phase === "done" ? 1 : speed.phase === "idle" || speed.phase === "cancelled" ? 0 : speed.progress})` }}
+                  transition={springs.morph}
+                />
+              </div>
+              <div
+                className={`tabular h-[28px] overflow-hidden text-caption leading-[14px] ${
+                  speed.phase === "error" ? "line-clamp-2 break-words text-red" : "line-clamp-2 text-label-3"
                 }`}
-                initial={false}
-                animate={{ transform: `scaleX(${speed.phase === "done" ? 1 : speed.phase === "idle" || speed.phase === "cancelled" ? 0 : speed.progress})` }}
-                transition={springs.morph}
-              />
+                title={status.tip}
+              >
+                {status.label}
+              </div>
             </div>
-            <div
-              className={`tabular min-h-[14px] text-caption ${
-                speed.phase === "error" ? "line-clamp-2 break-words text-red" : "truncate text-label-3"
+            <button
+              onClick={running ? cancelTest : startTest}
+              className={`pressable mt-auto flex h-7 w-full shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-footnote font-medium ${
+                running ? "pressable-fill bg-fill-2 text-label" : "bg-label text-black"
               }`}
-              title={speedStatusText(speed)}
             >
-              {speedStatusText(speed)}
-            </div>
+              {running ? <Stop size={13} weight="bold" /> : <Play size={13} weight="bold" />}
+              {running ? "Cancel" : "Run test"}
+            </button>
           </div>
-        </div>
-      </motion.section>
+        </motion.section>
+      </div>
     </div>
   );
 }
@@ -324,12 +341,12 @@ function Readout(props: { icon: Icon; label: string; detail: string; value: stri
 
 function SpeedStat({ icon: I, label, value, active }: { icon: Icon; label: string; value: number | null; active: boolean }) {
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2">
-      <I size={14} weight="bold" className={`shrink-0 transition-colors duration-200 ${active ? "text-label" : "text-label-3"}`} />
-      <div className="min-w-0">
-        <div className="text-caption text-label-3">{label}</div>
-        <div className="tabular truncate text-body font-semibold text-label">{formatMbps(value)}</div>
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="flex items-center gap-1">
+        <I size={12} weight="bold" className={`shrink-0 transition-colors duration-200 ${active ? "text-label" : "text-label-3"}`} />
+        <span className="truncate text-caption text-label-3">{label}</span>
       </div>
+      <div className="tabular truncate pl-4 text-body font-semibold text-label">{formatMbps(value)}</div>
     </div>
   );
 }
@@ -344,19 +361,38 @@ function formatMb(bytes: number): string {
   return `${(bytes / 1_000_000).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} MB`;
 }
 
-function speedStatusText(s: SpeedState): string {
+function speedStatus(s: SpeedState): { label: string; tip: string } {
+  const dlCap = (s.downloadMaxBytes / 1_000_000).toLocaleString(LOCALE, { maximumFractionDigits: 0 });
+  const ulCap = (s.uploadMaxBytes / 1_000_000).toLocaleString(LOCALE, { maximumFractionDigits: 0 });
   switch (s.phase) {
     case "idle":
-      return `On demand · cap ${formatMb(s.downloadMaxBytes)} down / ${formatMb(s.uploadMaxBytes)} up, 10 s each`;
+      return {
+        label: `${dlCap}/${ulCap} MB · 10 s max`,
+        tip: `On demand against speed.cloudflare.com · cap ${formatMb(s.downloadMaxBytes)} download / ${formatMb(s.uploadMaxBytes)} upload, 10 s per phase`,
+      };
     case "download":
-      return `Downloading… ${formatMb(s.downloadBytes)} / ${formatMb(s.downloadMaxBytes)}`;
+      return {
+        label: `Down ${formatMb(s.downloadBytes)} / ${formatMb(s.downloadMaxBytes)}`,
+        tip: `Downloading from speed.cloudflare.com · ${formatMb(s.downloadBytes)} / ${formatMb(s.downloadMaxBytes)} (10 s cap)`,
+      };
     case "upload":
-      return `Uploading… ${formatMb(s.uploadBytes)} / ${formatMb(s.uploadMaxBytes)}`;
+      return {
+        label: `Up ${formatMb(s.uploadBytes)} / ${formatMb(s.uploadMaxBytes)}`,
+        tip: `Uploading to speed.cloudflare.com · ${formatMb(s.uploadBytes)} / ${formatMb(s.uploadMaxBytes)} (10 s cap)`,
+      };
     case "done":
-      return `Done · ${formatMb(s.downloadBytes)} down, ${formatMb(s.uploadBytes)} up`;
+      return {
+        label: `Done · ${formatMb(s.downloadBytes)} / ${formatMb(s.uploadBytes)}`,
+        tip: `Completed · ${formatMb(s.downloadBytes)} downloaded, ${formatMb(s.uploadBytes)} uploaded`,
+      };
     case "cancelled":
-      return "Cancelled";
-    case "error":
-      return s.error || "Speed test failed";
+      return {
+        label: "Cancelled",
+        tip: "Speed test cancelled",
+      };
+    case "error": {
+      const msg = s.error || "Speed test failed";
+      return { label: msg, tip: msg };
+    }
   }
 }
