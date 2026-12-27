@@ -16,6 +16,7 @@ mod memory;
 mod mixer;
 mod privacy;
 pub mod secrets;
+mod speedtest;
 mod system;
 mod trading;
 pub mod usage;
@@ -75,6 +76,7 @@ pub fn run() {
         .manage(trading::TradingState::default())
         .manage(usage::UsageState::default())
         .manage(system::SystemState::default())
+        .manage(speedtest::SpeedTestState::default())
         .manage(display::DisplayState::default())
         .manage(discord::DiscordState::default())
         .manage(vault::VaultState::default())
@@ -103,6 +105,9 @@ pub fn run() {
             trading::trading_fetch,
             usage::usage_fetch,
             system::system_stats,
+            system::system_apps,
+            speedtest::speed_test_start,
+            speedtest::speed_test_cancel,
             convert::convert_probe,
             convert::convert_files,
             convert::reveal_file,

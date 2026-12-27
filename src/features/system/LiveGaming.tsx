@@ -16,7 +16,7 @@ import { LiveEdge } from "../../notch/liveEdges";
  */
 export function LiveGaming() {
   useFpsPolling();
-  useSystemShown();
+  useSystemShown({ ping: false });
   const f = fps.use();
   const { stats } = system.use();
   const mem = stats ? (stats.memUsed / stats.memTotal) * 100 : null;

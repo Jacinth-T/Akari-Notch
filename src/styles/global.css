@@ -126,22 +126,8 @@ body {
   }
 }
 
-/* Hardware history: the line glides left by one step over one second. */
-.trend-scroll {
-  animation: trend-scroll 1s linear forwards;
-}
-@keyframes trend-scroll {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(calc(-1 * var(--step)));
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .privacy-dot[data-pulse],
-  .trend-scroll {
+  .privacy-dot[data-pulse] {
     animation: none;
   }
 }

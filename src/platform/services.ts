@@ -209,10 +209,40 @@ export interface SystemStats {
   ping: number | null;
 }
 
+export interface AppMemory {
+  id: string;
+  name: string;
+  icon: string | null;
+  bytes: number;
+  processes: number;
+}
+
+export type MemoryMetric = "privateWorkingSet" | "workingSet" | "mixed";
+
+export interface SystemAppsSnapshot {
+  apps: AppMemory[];
+  metric: MemoryMetric;
+}
+
+export type SpeedTestPhase = "download" | "upload" | "done" | "cancelled" | "error";
+
+export interface SpeedTestProgress {
+  id: string;
+  phase: SpeedTestPhase;
+  downloadMbps: number | null;
+  uploadMbps: number | null;
+  downloadBytes: number;
+  uploadBytes: number;
+  downloadMaxBytes: number;
+  uploadMaxBytes: number;
+  progress: number;
+  error: string | null;
+}
+
 let mock = { cpu: 18, gpu: 32, ping: 14 };
-/** `full = false`: CPU and RAM only (GPU and ping come back as null / 0). */
-export function fetchSystem(full: boolean): Promise<SystemStats> {
-  if (isNative) return invoke<SystemStats>("system_stats", { full });
+/** `full = false`: skip GPU counters. `ping = false`: skip ICMP ping. */
+export function fetchSystem(full: boolean, ping: boolean = full): Promise<SystemStats> {
+  if (isNative) return invoke<SystemStats>("system_stats", { full, ping });
   const walk = (v: number, step: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v + (Math.random() - 0.5) * step));
   mock = { cpu: walk(mock.cpu, 14, 3, 96), gpu: walk(mock.gpu, 18, 0, 99), ping: walk(mock.ping, 6, 8, 60) };
   const gb = 1024 ** 3;
@@ -225,8 +255,113 @@ export function fetchSystem(full: boolean): Promise<SystemStats> {
     gpuName: "GeForce RTX 4070 Ti",
     gpuMemUsed: full ? 2.9 * gb + (mock.gpu / 100) * 3 * gb : 0,
     gpuMemTotal: 12 * gb,
-    ping: full ? Math.round(mock.ping) : null,
+    ping: ping ? Math.round(mock.ping) : null,
   });
+}
+
+export function fetchSystemApps(): Promise<SystemAppsSnapshot> {
+  if (isNative) return invoke<SystemAppsSnapshot>("system_apps");
+  const mb = 1024 ** 2;
+  return Promise.resolve({
+    metric: "privateWorkingSet",
+    apps: [
+      { id: "chrome.exe", name: "Google Chrome", icon: mockIcons.chrome, bytes: (2450 + Math.random() * 60) * mb, processes: 18 },
+      { id: "code.exe", name: "Visual Studio Code", icon: null, bytes: (1280 + Math.random() * 30) * mb, processes: 9 },
+      { id: "discord.exe", name: "Discord", icon: mockIcons.discord, bytes: (640 + Math.random() * 20) * mb, processes: 6 },
+      { id: "spotify.exe", name: "Spotify", icon: mockIcons.spotify, bytes: (410 + Math.random() * 15) * mb, processes: 5 },
+      { id: "steam.exe", name: "Steam", icon: mockIcons.steam, bytes: (320 + Math.random() * 10) * mb, processes: 4 },
+    ],
+  });
+}
+
+export async function runSpeedTest(onProgress: (p: SpeedTestProgress) => void, signal: AbortSignal): Promise<void> {
+  if (!isNative) return mockSpeedTest(onProgress, signal);
+
+  const id = crypto.randomUUID();
+  const off = await listen<SpeedTestProgress>("speedtest://progress", (e) => {
+    if (e.payload.id === id) onProgress(e.payload);
+  });
+  const onAbort = () => void invoke("speed_test_cancel", { id });
+  signal.addEventListener("abort", onAbort);
+  if (signal.aborted) {
+    onAbort();
+    signal.removeEventListener("abort", onAbort);
+    off();
+    return;
+  }
+  try {
+    await invoke("speed_test_start", { id });
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    off();
+  }
+}
+
+async function mockSpeedTest(onProgress: (p: SpeedTestProgress) => void, signal: AbortSignal): Promise<void> {
+  const id = "mock";
+  const dlMax = 50_000_000;
+  const ulMax = 25_000_000;
+  const wait = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms);
+      signal.addEventListener("abort", () => {
+        clearTimeout(t);
+        resolve();
+      }, { once: true });
+    });
+
+  let dl = 0;
+  for (let i = 1; i <= 10; i++) {
+    if (signal.aborted) return;
+    await wait(140);
+    if (signal.aborted) return;
+    dl = 280 + Math.sin(i * 0.7) * 28;
+    onProgress({
+      id,
+      phase: "download",
+      downloadMbps: dl,
+      uploadMbps: null,
+      downloadBytes: Math.round((dlMax * i) / 10),
+      uploadBytes: 0,
+      downloadMaxBytes: dlMax,
+      uploadMaxBytes: ulMax,
+      progress: i / 10,
+      error: null,
+    });
+  }
+  let ul = 0;
+  for (let i = 1; i <= 10; i++) {
+    if (signal.aborted) return;
+    await wait(140);
+    if (signal.aborted) return;
+    ul = 54 + Math.cos(i * 0.6) * 6;
+    onProgress({
+      id,
+      phase: "upload",
+      downloadMbps: dl,
+      uploadMbps: ul,
+      downloadBytes: dlMax,
+      uploadBytes: Math.round((ulMax * i) / 10),
+      downloadMaxBytes: dlMax,
+      uploadMaxBytes: ulMax,
+      progress: i / 10,
+      error: null,
+    });
+  }
+  if (!signal.aborted) {
+    onProgress({
+      id,
+      phase: "done",
+      downloadMbps: dl,
+      uploadMbps: ul,
+      downloadBytes: dlMax,
+      uploadBytes: ulMax,
+      downloadMaxBytes: dlMax,
+      uploadMaxBytes: ulMax,
+      progress: 1,
+      error: null,
+    });
+  }
 }
 
 // ---------- Converter ----------
