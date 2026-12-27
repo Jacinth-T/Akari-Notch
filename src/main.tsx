@@ -14,7 +14,6 @@ import { startFocusMode } from "./notch/focus";
 import { startSystemPolling } from "./features/system/store";
 import { startGamingWatch } from "./features/system/gaming";
 import { startDiscord } from "./features/discord/store";
-import { startUpdateWatch } from "./lib/update";
 import { showcase } from "./dev/showcase-data";
 import { startShowcase } from "./dev/showcase";
 
@@ -25,7 +24,6 @@ startFocusMode();
 startSystemPolling();
 startGamingWatch();
 startDiscord();
-startUpdateWatch();
 
 // Send display settings (monitor, fullscreen, offset, gaming) to Rust on start and on every change.
 let lastDisplay = "";

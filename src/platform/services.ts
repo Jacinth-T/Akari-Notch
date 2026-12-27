@@ -303,54 +303,6 @@ export function filePreview(path: string): Promise<string | null> {
   return isNative ? invoke<string | null>("file_preview", { path }) : Promise.resolve(null);
 }
 
-// ---------- Updates ----------
-
-/** A found update: version + install (downloads, installs, restarts). */
-export interface UpdateHandle {
-  version: string;
-  install: (onProgress: (fraction: number) => void) => Promise<void>;
-}
-
-/** In the browser, `?update` in the URL fakes an update for testing. */
-const mockUpdate: UpdateHandle = {
-  version: "1.3.0",
-  install: async (onProgress) => {
-    for (let i = 1; i <= 20; i++) {
-      await new Promise((r) => setTimeout(r, 120));
-      onProgress(i / 20);
-    }
-  },
-};
-
-export const updater = {
-  current: async (): Promise<string> => {
-    if (!isNative) return new URLSearchParams(location.search).get("version") ?? "0.1.0";
-    const { getVersion } = await import("@tauri-apps/api/app");
-    return getVersion();
-  },
-  /** Fetches the signed latest.json from the newest GitHub release. null = up to date. */
-  check: async (): Promise<UpdateHandle | null> => {
-    if (!isNative) return new URLSearchParams(location.search).has("update") ? mockUpdate : null;
-    const { check } = await import("@tauri-apps/plugin-updater");
-    const found = await check();
-    if (!found) return null;
-    return {
-      version: found.version,
-      install: async (onProgress) => {
-        let total = 0;
-        let done = 0;
-        await found.downloadAndInstall((e) => {
-          if (e.event === "Started") total = e.data.contentLength ?? 0;
-          else if (e.event === "Progress" && total) onProgress(Math.min(1, (done += e.data.chunkLength) / total));
-        });
-        // Windows quits the app itself while installing; otherwise restart here.
-        const { relaunch } = await import("@tauri-apps/plugin-process");
-        await relaunch();
-      },
-    };
-  },
-};
-
 // ---------- Autostart ----------
 
 export const autostart = {
@@ -411,8 +363,13 @@ export interface PrivacyState {
 /** Toggled from the dev panel in the browser. */
 export const mockPrivacy: PrivacyState = { mic: false, camera: false, screen: false };
 
-export function fetchPrivacy(): Promise<PrivacyState> {
-  return isNative ? invoke<PrivacyState>("privacy_state") : Promise.resolve({ ...mockPrivacy });
+export function fetchPrivacy(opts: { micCamera: boolean; screen: boolean } = { micCamera: true, screen: true }): Promise<PrivacyState> {
+  if (isNative) return invoke<PrivacyState>("privacy_state", opts);
+  return Promise.resolve({
+    mic: opts.micCamera && mockPrivacy.mic,
+    camera: opts.micCamera && mockPrivacy.camera,
+    screen: opts.screen && mockPrivacy.screen,
+  });
 }
 
 // ---------- Discord ----------
