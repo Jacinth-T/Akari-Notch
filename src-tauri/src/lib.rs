@@ -109,6 +109,7 @@ pub fn run() {
             convert::open_path,
             convert::copy_files,
             convert::file_preview,
+            convert::pick_folder,
             display::display_monitors,
             display::display_apply,
             fps::gaming_fps,

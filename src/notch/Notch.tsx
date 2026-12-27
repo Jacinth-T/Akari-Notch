@@ -539,7 +539,7 @@ function useQuickDrop(status: NotchStatus, open: () => void, dismiss: () => void
           holding.current = false;
           holdOpen(false);
           skipCallNav.current = false;
-          if (!dropped && openedByDrag.current) dismiss();
+          if (!dropped?.length && openedByDrag.current) dismiss();
           openedByDrag.current = false;
         }
       }),

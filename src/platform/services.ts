@@ -231,7 +231,7 @@ export function fetchSystem(full: boolean): Promise<SystemStats> {
 
 // ---------- Converter ----------
 
-export type FileKind = "image" | "audio" | "video" | "document" | "table" | "other";
+export type FileKind = "image" | "audio" | "video" | "document" | "table" | "folder" | "other";
 
 export interface DroppedFile {
   path: string;
@@ -251,6 +251,12 @@ export function probeFiles(paths: string[]): Promise<{ files: DroppedFile[]; ffm
   if (isNative) return invoke("convert_probe", { paths });
   // Browser: paths are made-up names from the drop event.
   const files = paths.map((p) => {
+    const isDriveRoot = /^[A-Za-z]:[\\/]?$/.test(p);
+    const isFolder = isDriveRoot || /[\\/]$/.test(p);
+    if (isFolder) {
+      const name = isDriveRoot ? p : p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+      return { path: p, name, kind: "folder" as const, ext: "", size: 0 };
+    }
     const name = p.split(/[\\/]/).pop() ?? p;
     const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
     const kind: FileKind = /^(png|jpe?g|webp|bmp|gif|ico|tiff?|dds|tga)$/.test(ext)
@@ -269,16 +275,23 @@ export function probeFiles(paths: string[]): Promise<{ files: DroppedFile[]; ffm
   return Promise.resolve({ files, ffmpeg: false });
 }
 
-export function convertFiles(paths: string[], target: string, quality: number, maxSize: number | null): Promise<ConvertResult[]> {
-  if (isNative) return invoke("convert_files", { paths, target, quality, maxSize });
+export function convertFiles(
+  paths: string[],
+  target: string,
+  quality: number,
+  maxSize: number | null,
+  maxBytes: number | null = null,
+): Promise<ConvertResult[]> {
+  if (isNative) return invoke("convert_files", { paths, target, quality, maxSize, maxBytes });
   return new Promise((r) =>
     setTimeout(
       () =>
         r(
           paths.map((input) => {
             const ext = input.split(".").pop()?.toLowerCase();
-            if (ext === target) return { input, output: null, error: "Already in this format" };
-            return { input, output: input.replace(/\.[^.]+$/, `.${target}`), error: null };
+            if (ext === target && maxBytes === null) return { input, output: null, error: "Already in this format" };
+            const output = ext === target ? input.replace(/(\.[^.]+)$/, " (1)$1") : input.replace(/\.[^.]+$/, `.${target}`);
+            return { input, output, error: null };
           }),
         ),
       900,
@@ -301,6 +314,11 @@ export function copyFiles(paths: string[]): Promise<void> {
 
 export function filePreview(path: string): Promise<string | null> {
   return isNative ? invoke<string | null>("file_preview", { path }) : Promise.resolve(null);
+}
+
+/** Opens a native folder picker dialog (returns null if cancelled or in browser mock). */
+export function pickFolder(): Promise<string | null> {
+  return isNative ? invoke<string | null>("pick_folder") : Promise.resolve(null);
 }
 
 // ---------- Autostart ----------
