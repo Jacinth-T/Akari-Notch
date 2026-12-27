@@ -16,7 +16,6 @@ import { NotchClock, NotchClockTime } from "./NotchClock";
 import { drop } from "../platform/drop";
 import { settings } from "../settings/store";
 import { nav, navigate } from "./nav";
-import { update } from "../lib/update";
 import { findTab, settingsTab, tabs, type NotchTab } from "./tabs";
 import { holdOpen, pinned, togglePin, useNotchState, type NotchStatus } from "./useNotchState";
 import { timer } from "../features/timer/store";
@@ -381,8 +380,6 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
   const lastTool = useRef(tabs[0]?.id);
   if (activeId !== settingsTab.id) lastTool.current = activeId;
   const inSettings = activeId === settingsTab.id;
-  const updateReady = update.use().phase === "available";
-  const badge = updateReady;
 
   return (
     <div className="flex shrink-0 items-center justify-center gap-0.5 px-4" style={{ height: DOCK_HEIGHT }}>
@@ -407,14 +404,13 @@ function Dock({ tabs, activeId }: { tabs: NotchTab[]; activeId: string }) {
         label={settingsTab.label}
         icon={GearSix}
         active={inSettings}
-        badge={badge}
         onClick={() => (inSettings ? navigate(lastTool.current ?? tabs[0].id) : navigate(settingsTab.id))}
       />
     </div>
   );
 }
 
-function DockButton(props: { label: string; icon: NotchTab["icon"]; active: boolean; onClick: () => void; badge?: boolean }) {
+function DockButton(props: { label: string; icon: NotchTab["icon"]; active: boolean; onClick: () => void }) {
   const I = props.icon;
   return (
     <button
@@ -427,18 +423,6 @@ function DockButton(props: { label: string; icon: NotchTab["icon"]; active: bool
     >
       {props.active && <motion.span layoutId="dock-pill" className="absolute inset-0 rounded-[10px] bg-fill-2" transition={springs.snappy} />}
       <I size={16} weight={props.active ? "fill" : "bold"} className="relative" />
-      {/* Badge dot (e.g. update available) at the icon's top right. */}
-      <AnimatePresence>
-        {props.badge && (
-          <motion.span
-            className="absolute top-1 right-1 size-[7px] rounded-full bg-link ring-2 ring-notch"
-            initial={{ opacity: 0, transform: "scale(0.9)" }}
-            animate={{ opacity: 1, transform: "scale(1)" }}
-            exit={{ opacity: 0, transform: "scale(0.9)" }}
-            transition={springs.snappy}
-          />
-        )}
-      </AnimatePresence>
     </button>
   );
 }

@@ -14,26 +14,38 @@ export const privacy = createStore<PrivacyState>({ mic: false, camera: false, sc
 const snoozed = createStore(false);
 
 let poll: number | undefined;
+let pollKey = "";
 
 function syncPolling() {
   const s = settings.get();
-  const needed = s.privacyDots || s.presentation.auto;
-  if (needed && poll === undefined) {
-    const load = () =>
-      void fetchPrivacy().then((next) => {
-        const prev = privacy.get();
-        if (prev.mic === next.mic && prev.camera === next.camera && prev.screen === next.screen) return;
-        if (!next.screen) snoozed.set(false);
-        privacy.set(next);
-      });
-    load();
-    poll = window.setInterval(load, POLL_MS);
-  } else if (!needed && poll !== undefined) {
-    window.clearInterval(poll);
-    poll = undefined;
-    snoozed.set(false);
-    privacy.set({ mic: false, camera: false, screen: false });
+  const micCamera = s.privacyDots;
+  // Red dot in PrivacyDots/NotchClock also uses screen when privacyDots is on.
+  const screen = s.privacyDots || s.presentation.auto;
+  const needed = micCamera || screen;
+  const key = `${micCamera}|${screen}`;
+  if (!needed) {
+    if (poll !== undefined) {
+      window.clearInterval(poll);
+      poll = undefined;
+      pollKey = "";
+      snoozed.set(false);
+      privacy.set({ mic: false, camera: false, screen: false });
+    }
+    return;
   }
+  if (poll !== undefined && pollKey === key) return;
+  if (poll !== undefined) window.clearInterval(poll);
+  pollKey = key;
+  const load = () =>
+    void fetchPrivacy({ micCamera, screen }).then((next) => {
+      if (pollKey !== key) return;
+      const prev = privacy.get();
+      if (prev.mic === next.mic && prev.camera === next.camera && prev.screen === next.screen) return;
+      if (!next.screen) snoozed.set(false);
+      privacy.set(next);
+    });
+  load();
+  poll = window.setInterval(load, POLL_MS);
 }
 settings.subscribe(syncPolling);
 syncPolling();

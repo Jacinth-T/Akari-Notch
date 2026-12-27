@@ -54,9 +54,6 @@ pub fn run() {
             let _ = app.emit("notch://open", None::<&str>);
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
-        // Updates: signed installers from GitHub, only on click in the settings.
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, pressed, event| {
@@ -102,7 +99,6 @@ pub fn run() {
             ai::ai_chat,
             ai::ai_cancel,
             secrets::secret_set,
-            secrets::secret_delete,
             secrets::secret_has,
             trading::trading_fetch,
             usage::usage_fetch,

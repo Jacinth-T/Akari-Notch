@@ -214,6 +214,33 @@ impl Artwork {
         self.fingerprint = None;
         self.data = None;
     }
+
+    /// Whether the thumbnail should be polled for `key` at `now`.
+    /// Always true on a track change; afterwards only during `ARTWORK_SETTLE` so
+    /// late-arriving covers appear without re-reading missing ones forever.
+    fn should_refresh(&self, key: &str, now: Instant) -> bool {
+        self.key != key || now.saturating_duration_since(self.since) < ARTWORK_SETTLE
+    }
+
+    /// Refreshes the cover when `key` changes or is still within `ARTWORK_SETTLE`.
+    /// Returns whether `fetch` was invoked.
+    fn sync_thumbnail(&mut self, key: &str, now: Instant, fetch: impl FnOnce() -> Option<Vec<u8>>) -> bool {
+        if !self.should_refresh(key, now) {
+            return false;
+        }
+        if self.key != key {
+            self.key = key.to_string();
+            self.since = now;
+            self.clear();
+        }
+        match fetch() {
+            Some(bytes) => {
+                self.update_from_bytes(&bytes);
+            }
+            None => self.clear(),
+        }
+        true
+    }
 }
 
 fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPlaying> {
@@ -223,16 +250,11 @@ fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPl
     let app_id = session.SourceAppUserModelId()?.to_string();
 
     let key = format!("{app_id}\u{1}{title}\u{1}{artist}");
-    if artwork.key != key {
-        artwork.key = key;
-        artwork.since = Instant::now();
-        artwork.clear();
-        refresh_thumbnail(&props, artwork);
-    } else if artwork.data.is_none() || artwork.since.elapsed() < ARTWORK_SETTLE {
-        // Some apps deliver the cover shortly after the title, and until then
-        // Windows may still hand out the previous track's cover (Spotifast).
-        refresh_thumbnail(&props, artwork);
-    }
+    // Some apps deliver the cover shortly after the title, and until then
+    // Windows may still hand out the previous track's cover (Spotifast).
+    artwork.sync_thumbnail(&key, Instant::now(), || {
+        props.Thumbnail().ok().and_then(|t| read_thumbnail_bytes(&t).ok())
+    });
 
     let playback = session.GetPlaybackInfo()?;
     let is_playing = playback.PlaybackStatus()? == PlaybackStatus::Playing;
@@ -254,18 +276,6 @@ fn read(session: &Session, artwork: &mut Artwork) -> windows::core::Result<NowPl
     }
 
     Ok(NowPlaying { title, artist, artwork: artwork.data.clone(), is_playing, position, duration, can_seek, app_id })
-}
-
-fn refresh_thumbnail(
-    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
-    artwork: &mut Artwork,
-) {
-    match props.Thumbnail().ok().and_then(|t| read_thumbnail_bytes(&t).ok()) {
-        Some(bytes) => {
-            artwork.update_from_bytes(&bytes);
-        }
-        None => artwork.clear(),
-    }
 }
 
 const MAX_THUMBNAIL_BYTES: u32 = 16 * 1024 * 1024;
@@ -456,5 +466,62 @@ mod tests {
         assert_eq!(validate_thumbnail_size(MAX_THUMBNAIL_BYTES as u64), Some(MAX_THUMBNAIL_BYTES));
         assert_eq!(validate_thumbnail_size(MAX_THUMBNAIL_BYTES as u64 + 1), None);
         assert_eq!(validate_thumbnail_size(u64::MAX), None);
+    }
+
+    #[test]
+    fn missing_thumbnail_retries_only_within_settle_window() {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 16, image::Rgb([10, 20, 30])))
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+
+        let t0 = Instant::now();
+        let mut state = Artwork { key: String::new(), since: t0, fingerprint: None, data: None };
+
+        // Track 1 starts with no artwork: retries during ARTWORK_SETTLE, stops after it expires.
+        let mut calls = 0;
+        assert!(state.sync_thumbnail("app\u{1}t1\u{1}a1", t0, || {
+            calls += 1;
+            None
+        }));
+        assert_eq!(calls, 1);
+        assert!(state.data.is_none());
+
+        assert!(state.sync_thumbnail("app\u{1}t1\u{1}a1", t0 + Duration::from_secs(2), || {
+            calls += 1;
+            None
+        }));
+        assert_eq!(calls, 2);
+
+        assert!(!state.sync_thumbnail("app\u{1}t1\u{1}a1", t0 + ARTWORK_SETTLE, || {
+            calls += 1;
+            Some(png.clone())
+        }));
+        assert_eq!(calls, 2);
+        assert!(state.data.is_none());
+
+        // Track 2 starts with no artwork, then receives late-arriving artwork within ARTWORK_SETTLE.
+        let t1 = t0 + ARTWORK_SETTLE + Duration::from_secs(1);
+        assert!(state.sync_thumbnail("app\u{1}t2\u{1}a2", t1, || {
+            calls += 1;
+            None
+        }));
+        assert_eq!(calls, 3);
+        assert!(state.data.is_none());
+
+        assert!(state.sync_thumbnail("app\u{1}t2\u{1}a2", t1 + Duration::from_secs(3), || {
+            calls += 1;
+            Some(png.clone())
+        }));
+        assert_eq!(calls, 4);
+        assert!(state.data.is_some());
+
+        // After ARTWORK_SETTLE, polling stops and cached artwork stays.
+        assert!(!state.sync_thumbnail("app\u{1}t2\u{1}a2", t1 + ARTWORK_SETTLE, || {
+            calls += 1;
+            None
+        }));
+        assert_eq!(calls, 4);
+        assert!(state.data.is_some());
     }
 }

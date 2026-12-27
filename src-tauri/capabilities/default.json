@@ -5,8 +5,6 @@
     "notch"
   ],
   "permissions": [
-    "core:default",
-    "updater:default",
-    "process:allow-restart"
+    "core:default"
   ]
 }

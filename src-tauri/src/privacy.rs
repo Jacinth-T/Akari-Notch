@@ -9,6 +9,8 @@
 //! Teams, Snipping Tool, OBS depending on source). Older capture paths (DXGI
 //! duplication) don't show up there.
 
+use std::sync::OnceLock;
+
 use serde::Serialize;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -23,11 +25,27 @@ pub struct Privacy {
     screen: bool,
 }
 
+fn own_exe_key() -> Option<&'static str> {
+    static OWN: OnceLock<Option<String>> = OnceLock::new();
+    OWN.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "#").to_lowercase())
+    })
+    .as_deref()
+}
+
 #[tauri::command]
-pub fn privacy_state() -> Privacy {
-    let own = std::env::current_exe().ok().map(|p| p.to_string_lossy().replace('\\', "#").to_lowercase());
-    let busy = |cap: &str| in_use(&format!(r"{BASE}\{cap}"), own.as_deref());
-    Privacy { mic: busy("microphone"), camera: busy("webcam"), screen: busy("graphicsCaptureProgrammatic") }
+pub fn privacy_state(mic_camera: Option<bool>, screen: Option<bool>) -> Privacy {
+    let own = own_exe_key();
+    let busy = |cap: &str| in_use(&format!(r"{BASE}\{cap}"), own);
+    let want_mic_camera = mic_camera.unwrap_or(true);
+    let want_screen = screen.unwrap_or(true);
+    Privacy {
+        mic: want_mic_camera && busy("microphone"),
+        camera: want_mic_camera && busy("webcam"),
+        screen: want_screen && busy("graphicsCaptureProgrammatic"),
+    }
 }
 
 /// Is any app under `path` (or `path\NonPackaged`) active right now?
